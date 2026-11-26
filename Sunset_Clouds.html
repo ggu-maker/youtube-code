@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sunset Clouds</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #hint { position: fixed; bottom: 14px; left: 0; right: 0; text-align: center; color: rgba(255,255,255,.85);
+          font-size: 12px; letter-spacing: .2em; pointer-events: none; text-shadow: 0 0 8px #000; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint">MOVE = STEER · CLICK = LIGHTNING + WARP · HOLD SPACE = HYPERSPEED</div>
+
+<script>
+// ===================== Shaders =====================
+const VERT = `
+attribute vec2 p;
+void main(){ gl_Position = vec4(p, 0.0, 1.0); }`;
+
+const FRAG = `
+precision highp float;
+uniform vec2  uRes;
+uniform float uTime, uTravel, uBoost, uRoll;
+uniform vec2  uMouse;
+uniform float uFlash;
+uniform vec3  uFlashRel;
+uniform vec2  uBoltEnd;
+uniform float uBoltSeed;
+
+const vec3 L = vec3(0.27, 0.30, 0.91);   // direction toward the sun
+
+// ---------- noise ----------
+float hash(vec3 p){ p = fract(p*0.3183099 + .1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+float noise(vec3 x){
+  vec3 i = floor(x), f = fract(x); f = f*f*(3.0-2.0*f);
+  return mix(
+    mix(mix(hash(i), hash(i+vec3(1.,0.,0.)), f.x), mix(hash(i+vec3(0.,1.,0.)), hash(i+vec3(1.,1.,0.)), f.x), f.y),
+    mix(mix(hash(i+vec3(0.,0.,1.)), hash(i+vec3(1.,0.,1.)), f.x), mix(hash(i+vec3(0.,1.,1.)), hash(i+vec3(1.,1.,1.)), f.x), f.y),
+    f.z);
+}
+float fbm(vec3 p, int oct){
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 5; i++){
+    if (i >= oct) break;
+    v += a*noise(p);
+    p = p*2.07 + vec3(1.7, 9.2, 3.3);
+    a *= 0.5;
+  }
+  return v / (1.0 - pow(0.5, float(oct)));
+}
+
+// ---------- flight path ----------
+vec2 path(float z){ return vec2(sin(z*0.11)*3.0 + sin(z*0.037)*5.0, cos(z*0.083)*2.5); }
+
+// ---------- cumulus clouds ----------
+float shapeD(vec3 p){
+  float carve = smoothstep(1.5, 6.0, length(p.xy - path(p.z)));
+  float h = clamp((p.y + 10.0) / 26.0, 0.0, 1.0);
+  float prof = smoothstep(0.0, 0.15, h) * smoothstep(1.0, 0.5, h);
+  vec3 q = p*0.065 + vec3(uTime*0.012, 0.0, uTime*0.02);
+  float n = fbm(q, 3);
+  return n*prof*1.6 - 0.7 - (1.0 - carve)*1.2;
+}
+float dens(vec3 p, int detailOct){
+  float s = shapeD(p);
+  if (s <= -0.05) return 0.0;
+  float detail = fbm(p*0.55 + vec3(uTime*0.03, 0.0, 0.0), detailOct);
+  return clamp((s - 0.30*detail + 0.05) * 7.0, 0.0, 1.0);      // crisper edges
+}
+float densL(vec3 p){ return clamp(shapeD(p)*3.0 + 0.1, 0.0, 1.0); }
+
+float hgp(float c, float g){ return (1.0 - g*g) / pow(1.0 + g*g - 2.0*g*c, 1.5); }
+
+float lightMarch(vec3 p, vec3 sunDir){
+  float s = 0.0, ls = 0.9;
+  for (int i = 0; i < 5; i++){
+    p += sunDir*ls;
+    s += densL(p)*ls;
+    ls *= 1.55;
+  }
+  return s;
+}
+
+// ---------- camera ----------
+mat3 rotY(float a){ float c=cos(a), s=sin(a); return mat3(c,0.,-s, 0.,1.,0., s,0.,c); }
+mat3 rotX(float a){ float c=cos(a), s=sin(a); return mat3(1.,0.,0., 0.,c,s, 0.,-s,c); }
+
+// ---------- lightning ----------
+float bolt(vec2 uv){
+  float top = 1.3;
+  float k = (uv.y - uBoltEnd.y) / (top - uBoltEnd.y);
+  if (k < 0.0 || k > 1.0) return 0.0;
+  float x0 = mix(uBoltEnd.x, uBoltEnd.x + (uBoltSeed - 50.0)*0.004, k);
+  float x = x0 + (noise(vec3(uv.y*5.0, uBoltSeed, 0.0)) - 0.5)*0.35*k
+               + (noise(vec3(uv.y*22.0, uBoltSeed, 3.0)) - 0.5)*0.07;
+  float d = abs(uv.x - x);
+  return exp(-d*220.0) + 0.25*exp(-d*30.0);
+}
+
+void main(){
+  vec2 uv = (gl_FragCoord.xy*2.0 - uRes) / uRes.y;
+  vec3 sunDir = normalize(L);
+
+  vec3 ro  = vec3(path(uTravel), uTravel);
+  vec3 ro2 = vec3(path(uTravel + 2.0), uTravel + 2.0);
+  vec3 fwd = normalize(ro2 - ro);
+  vec3 right = normalize(cross(vec3(0.,1.,0.), fwd));
+  vec3 up = cross(fwd, right);
+  mat3 look = rotY(uMouse.x*0.7) * rotX(uMouse.y*0.45);
+
+  float fz = 1.4 - uBoost*0.55;
+  float cr = cos(uRoll), sr = sin(uRoll);
+  vec2 ruv = vec2(uv.x*cr - uv.y*sr, uv.x*sr + uv.y*cr);
+  vec3 v = look * vec3(ruv, fz);
+  vec3 rd = normalize(v.x*right + v.y*up + v.z*fwd);
+
+  // ---------- rich sunset sky: orange horizon -> pink -> deep blue ----------
+  vec3 sunCol  = vec3(1.0, 0.70, 0.40);
+  vec3 cHorizon = vec3(1.00, 0.52, 0.28);
+  vec3 cPink    = vec3(0.88, 0.34, 0.56);
+  vec3 cZenith  = vec3(0.08, 0.20, 0.66);
+  float sk = smoothstep(-0.1, 0.85, rd.y);
+  vec3 bg = mix(cHorizon, cPink, smoothstep(0.0, 0.35, sk));
+  bg = mix(bg, cZenith, smoothstep(0.3, 1.0, sk));
+  float sunDot = max(dot(rd, sunDir), 0.0);
+  bg += sunCol * (pow(sunDot, 600.0)*10.0 + pow(sunDot, 16.0)*0.55 + pow(sunDot, 3.0)*0.10);
+
+  // ---------- volumetric raymarch ----------
+  float cosT = dot(rd, sunDir);
+  float phase = 0.7*hgp(cosT, 0.6) + 0.3*hgp(cosT, -0.2);
+
+  vec3 fl = look * uFlashRel;
+  vec3 fp = ro + fl.x*right + fl.y*up + fl.z*fwd;
+
+  vec4 sum = vec4(0.0);
+  float t = 0.3 + hash(vec3(gl_FragCoord.xy, 1.0)) * 0.4;     // fixed dither = stable, sharper image
+  for (int i = 0; i < 70; i++){
+    vec3 p = ro + rd*t;
+    float step_ = 0.30 + t*0.03;
+    float d = dens(p, 4);
+    if (d > 0.01){
+      float ls = lightMarch(p, sunDir);
+      float Tl = exp(-ls*1.25);
+      float powder = 1.0 - exp(-d*3.0);
+      float hh = clamp((p.y + 10.0)/26.0, 0.0, 1.0);
+
+      // violet shadows underneath, blue-ish sky light on top
+      vec3 ambient = mix(vec3(0.30, 0.20, 0.50), vec3(0.55, 0.66, 1.00), hh) * 0.85;
+      // sunlit parts glow gold; deeper parts blush pink
+      vec3 dcol = mix(vec3(1.0, 0.38, 0.50), sunCol, Tl);
+      vec3 direct = dcol * 1.9 * (Tl * (0.25 + phase*0.6) + 0.12*exp(-ls*0.35));
+      vec3 col = (ambient + direct) * mix(0.6, 1.0, powder);
+
+      col += vec3(0.85, 0.9, 1.0) * uFlash * 3.0 * exp(-length(p - fp)*0.22);
+      col = mix(col, bg, 1.0 - exp(-t*0.010));                    // lighter haze = clearer clouds
+
+      float a = (1.0 - exp(-d*step_*1.3)) * smoothstep(70.0, 38.0, t);
+      sum.rgb += col * a * (1.0 - sum.a);
+      sum.a   += a * (1.0 - sum.a);
+      if (sum.a > 0.98) break;
+    }
+    t += step_ * (d > 0.01 ? 1.0 : 1.4);
+  }
+  vec3 col = sum.rgb + bg*(1.0 - sum.a);
+
+  col += vec3(0.8, 0.88, 1.0) * bolt(uv) * uFlash * 2.5;
+  col += vec3(0.5, 0.55, 0.75) * uFlash * 0.10;
+  col += vec3(1.0, 0.9, 0.8) * uBoost * 0.04 * (1.0 - length(uv)*0.5);
+
+  // ACES tone map + gamma + saturation boost + vignette
+  col = (col*(2.51*col + 0.03)) / (col*(2.43*col + 0.59) + 0.14);
+  col = pow(clamp(col, 0.0, 1.0), vec3(1.0/2.2));
+  float lum = dot(col, vec3(0.299, 0.587, 0.114));
+  col = mix(vec3(lum), col, 1.3);
+  col *= 1.0 - 0.28*dot(uv*0.5, uv*0.5);
+  gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;
+
+// ===================== WebGL setup =====================
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl', { antialias: false, powerPreference: 'high-performance' });
+if (!gl) { document.body.innerHTML = '<p style="color:#fff;padding:20px">WebGL is not supported in this browser.</p>'; throw new Error('no webgl'); }
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
+gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) console.error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(prog, 'p');
+gl.enableVertexAttribArray(loc);
+gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+const U = {};
+['uRes','uTime','uTravel','uBoost','uRoll','uMouse','uFlash','uFlashRel','uBoltEnd','uBoltSeed']
+  .forEach(n => U[n] = gl.getUniformLocation(prog, n));
+
+// Resolution scale: 1.0 = full sharpness. Drops automatically if your GPU struggles.
+let scale = 1.0;
+const MIN_SCALE = 0.45;
+function resize() {
+  canvas.width  = Math.max(2, Math.floor(innerWidth  * scale));
+  canvas.height = Math.max(2, Math.floor(innerHeight * scale));
+  gl.viewport(0, 0, canvas.width, canvas.height);
+}
+addEventListener('resize', resize);
+resize();
+
+// ===================== Input =====================
+let mx = 0, my = 0, smx = 0, smy = 0, boost = 0, boostTarget = 0;
+addEventListener('pointermove', e => {
+  mx = (e.clientX / innerWidth) * 2 - 1;
+  my = -((e.clientY / innerHeight) * 2 - 1);
+});
+addEventListener('pointerdown', () => { boostTarget = 1; strike(); });
+addEventListener('pointerup', () => boostTarget = 0);
+addEventListener('keydown', e => { if (e.code === 'Space') { if (!boostTarget) strike(); boostTarget = 1; e.preventDefault(); } });
+addEventListener('keyup', e => { if (e.code === 'Space') boostTarget = 0; });
+
+// ===================== Lightning =====================
+let flash = 0, boltEnd = [0, 0], boltSeed = 0, flashRel = [0, 0, 15];
+function strike() {
+  flash = 1;
+  const z = 12 + Math.random() * 14;
+  boltEnd = [(Math.random() - 0.5) * 1.4, -0.35 + Math.random() * 0.5];
+  boltSeed = Math.random() * 100;
+  flashRel = [boltEnd[0] * z / 1.4, boltEnd[1] * z / 1.4, z];
+}
+let nextStrike = 5;
+
+// ===================== Loop =====================
+let last = performance.now(), time = 0, travel = 0, roll = 0, ema = 0.016, frames = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now; time += dt;
+
+  boost += (boostTarget - boost) * Math.min(1, dt * 3);
+  travel += (3 + boost * 28) * dt;
+  smx += (mx - smx) * Math.min(1, dt * 3);
+  smy += (my - smy) * Math.min(1, dt * 3);
+  roll += (smx * -0.3 - roll) * Math.min(1, dt * 2);
+
+  nextStrike -= dt;
+  if (nextStrike < 0) { strike(); nextStrike = 5 + Math.random() * 6; }
+  flash *= Math.exp(-dt * 5);
+  const flick = flash * (0.65 + 0.35 * Math.sin(time * 90));
+
+  gl.uniform2f(U.uRes, canvas.width, canvas.height);
+  gl.uniform1f(U.uTime, time);
+  gl.uniform1f(U.uTravel, travel);
+  gl.uniform1f(U.uBoost, boost);
+  gl.uniform1f(U.uRoll, roll + Math.sin(time * 0.4) * 0.04);
+  gl.uniform2f(U.uMouse, smx, smy);
+  gl.uniform1f(U.uFlash, flick);
+  gl.uniform3f(U.uFlashRel, flashRel[0], flashRel[1], flashRel[2]);
+  gl.uniform2f(U.uBoltEnd, boltEnd[0], boltEnd[1]);
+  gl.uniform1f(U.uBoltSeed, boltSeed);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  // adaptive quality: lower resolution if frames are slow
+  ema += (dt - ema) * 0.05;
+  if (++frames % 90 === 0 && ema > 0.03 && scale > MIN_SCALE) { scale = Math.max(MIN_SCALE, scale * 0.88); resize(); }
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
