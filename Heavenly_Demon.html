@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Heavenly Demon – 天魔</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #050206; overflow: hidden; font-family: Georgia, "Noto Serif CJK SC", serif; }
+  canvas { display: block; }
+  #hud { position: fixed; left: 0; right: 0; bottom: 5%; text-align: center; pointer-events: none; user-select: none; }
+  #hud h1 { margin: 0; font-weight: 400; color: #ffc2b0; letter-spacing: .55em; padding-left: .55em;
+            font-size: clamp(18px, 3.4vw, 38px); text-shadow: 0 0 14px #ff1a3c, 0 0 40px #b0001e; }
+  #hud p { margin: 10px 0 0; color: #b9788a; letter-spacing: .3em; font-size: clamp(10px, 1.4vw, 13px); transition: opacity 1s; }
+</style>
+</head>
+<body>
+<div id="hud">
+  <h1>天魔 · HEAVENLY DEMON</h1>
+  <p id="hint">MOVE TO LOOK AROUND · CLICK OR TAP TO UNLEASH · SCROLL TO ZOOM</p>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(() => {
+  // ───────────────────────── basic setup ─────────────────────────
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(innerWidth, innerHeight);
+  document.body.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x0a0208, 0.016);
+
+  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 400);
+  const TARGET = new THREE.Vector3(0, 3.1, 0);
+
+  // ───────────────────────── helpers ─────────────────────────
+  function glowTexture(inner = 'rgba(255,255,255,1)', mid = 'rgba(255,255,255,.35)') {
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, inner); gr.addColorStop(.35, mid); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+    return new THREE.CanvasTexture(c);
+  }
+  const GLOW = glowTexture();
+
+  function glowSprite(color, size, opacity = 1, fog = true) {
+    const m = new THREE.SpriteMaterial({ map: GLOW, color, transparent: true, opacity,
+      blending: THREE.AdditiveBlending, depthWrite: false, fog });
+    const s = new THREE.Sprite(m); s.scale.set(size, size, 1); return s;
+  }
+
+  // tube whose radius tapers from r0 to r1 along a curve
+  function taperTube(curve, r0, r1, segs = 24, radial = 10) {
+    const pts = curve.getPoints(segs);
+    const fr = curve.computeFrenetFrames(segs, false);
+    const pos = [], idx = [];
+    for (let i = 0; i <= segs; i++) {
+      const r = r0 + (r1 - r0) * (i / segs), N = fr.normals[i], B = fr.binormals[i], P = pts[i];
+      for (let j = 0; j < radial; j++) {
+        const a = (j / radial) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
+        pos.push(P.x + r * (c * N.x + s * B.x), P.y + r * (c * N.y + s * B.y), P.z + r * (c * N.z + s * B.z));
+      }
+    }
+    for (let i = 0; i < segs; i++) for (let j = 0; j < radial; j++) {
+      const a = i * radial + j, b = i * radial + (j + 1) % radial, c = a + radial, d = b + radial;
+      idx.push(a, b, c, b, d, c);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setIndex(idx); g.computeVertexNormals();
+    return g;
+  }
+
+  // ───────────────────────── sky, moon, stars ─────────────────────────
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(200, 32, 16),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false, fog: false,
+      vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+      fragmentShader: `varying vec3 vP;
+        void main(){
+          float h = normalize(vP).y;
+          vec3 top = vec3(.012,.004,.02), mid = vec3(.16,.015,.05), hor = vec3(.42,.04,.07);
+          vec3 c = mix(hor, mid, smoothstep(-.02,.25,h));
+          c = mix(c, top, smoothstep(.2,.9,h));
+          c *= step(-.05, h) * .8 + .2;
+          gl_FragColor = vec4(c,1.);
+        }`
+    })
+  );
+  scene.add(sky);
+
+  const moonGroup = new THREE.Group();
+  moonGroup.position.set(0, 30, -90);
+  const moonDisc = new THREE.Mesh(new THREE.CircleGeometry(11, 64),
+    new THREE.MeshBasicMaterial({ color: 0x8a0f24, fog: false }));
+  moonGroup.add(moonDisc);
+  moonGroup.add(glowSprite(0xff1f44, 80, .55, false));
+  moonGroup.add(glowSprite(0xff6a4a, 38, .35, false));
+  scene.add(moonGroup);
+
+  (() => {
+    const n = 900, p = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const u = Math.random() * Math.PI * 2, v = Math.random() * 0.95 + 0.05, r = 180;
+      const y = v * r, rr = Math.sqrt(r * r - y * y);
+      p.set([Math.cos(u) * rr, y, Math.sin(u) * rr], i * 3);
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3));
+    scene.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffb0c0, size: 1.3, sizeAttenuation: false, fog: false, transparent: true, opacity: .7 })));
+  })();
+
+  // ───────────────────────── ground + magic circle ─────────────────────────
+  (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 512;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(256, 256, 0, 256, 256, 256);
+    gr.addColorStop(0, '#2a0612'); gr.addColorStop(.5, '#10030a'); gr.addColorStop(1, 'rgba(5,2,6,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 512, 512);
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(90, 90),
+      new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
+    m.rotation.x = -Math.PI / 2; scene.add(m);
+  })();
+
+  function makeCircleTexture() {
+    const S = 1024, c = document.createElement('canvas'); c.width = c.height = S;
+    const g = c.getContext('2d'); g.translate(S / 2, S / 2);
+    g.strokeStyle = '#ff2a4a'; g.fillStyle = '#ff5a6a'; g.shadowColor = '#ff0033'; g.shadowBlur = 14;
+    const ring = (r, w) => { g.lineWidth = w; g.beginPath(); g.arc(0, 0, r, 0, Math.PI * 2); g.stroke(); };
+    ring(500, 5); ring(485, 2); ring(405, 3); ring(390, 2); ring(250, 2);
+    const poly = (n, r, step, rot = -Math.PI / 2) => {
+      g.beginPath();
+      for (let i = 0; i <= n; i++) {
+        const a = rot + ((i * step) % n) / n * Math.PI * 2;
+        g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r);
+      }
+      g.lineWidth = 3; g.stroke();
+    };
+    poly(3, 390, 1); poly(3, 390, 1, Math.PI / 2);
+    poly(5, 250, 2);
+    poly(9, 390, 4);
+    g.font = '34px "Noto Serif CJK SC","Songti SC","SimSun",serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    const glyphs = '天魔神功血滅殺無極劍氣魂破界獄';
+    for (let i = 0; i < 40; i++) {
+      const a = i / 40 * Math.PI * 2;
+      g.save(); g.rotate(a); g.translate(0, -445); g.fillText(glyphs[i % glyphs.length], 0, 0); g.restore();
+    }
+    for (let i = 0; i < 12; i++) { // small ticks
+      const a = i / 12 * Math.PI * 2;
+      g.beginPath(); g.arc(Math.cos(a) * 250, Math.sin(a) * 250, 10, 0, Math.PI * 2); g.stroke();
+    }
+    return new THREE.CanvasTexture(c);
+  }
+  const circleSpin = new THREE.Group(); circleSpin.position.y = 0.04; scene.add(circleSpin);
+  const circle = new THREE.Mesh(new THREE.PlaneGeometry(30, 30),
+    new THREE.MeshBasicMaterial({ map: makeCircleTexture(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: .85 }));
+  circle.rotation.x = -Math.PI / 2; circleSpin.add(circle);
+
+  // ───────────────────────── lights ─────────────────────────
+  scene.add(new THREE.AmbientLight(0x4a1830, 0.9));
+  const rim = new THREE.PointLight(0xff1a40, 3.2, 60); rim.position.set(0, 7, -9); scene.add(rim);
+  const front = new THREE.PointLight(0xff5060, 1.5, 30); front.position.set(0, 6, 8); scene.add(front);
+  const orbLight = new THREE.PointLight(0xff2244, 4, 16); scene.add(orbLight);
+
+  // ───────────────────────── the demon ─────────────────────────
+  const demon = new THREE.Group(); scene.add(demon);
+  const BASE_Y = 2.4;
+
+  const robeMat = new THREE.MeshStandardMaterial({ color: 0x14040a, emissive: 0x260410, roughness: .7, metalness: .2, side: THREE.DoubleSide });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x1b0a10, emissive: 0x330510, roughness: .35, metalness: .5, side: THREE.DoubleSide });
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xd8c8d0, roughness: .55, emissive: 0x2a0a14 });
+
+  // robe (lathe) with fluttering hem
+  const profile = new THREE.SplineCurve([
+    [0.01, -1.75], [1.6, -1.7], [1.3, -1.0], [0.9, -.3], [.55, .3], [.5, .8], [.72, 1.25], [.55, 1.5], [.3, 1.62], [.01, 1.66]
+  ].map(p => new THREE.Vector2(p[0], p[1]))).getPoints(48);
+  const robeGeo = new THREE.LatheGeometry(profile, 72);
+  const robe = new THREE.Mesh(robeGeo, robeMat); demon.add(robe);
+  const robeBase = robeGeo.attributes.position.array.slice();
+
+  // sash + chest rune
+  const sash = new THREE.Mesh(new THREE.TorusGeometry(.56, .07, 10, 40), new THREE.MeshBasicMaterial({ color: 0xff1f44 }));
+  sash.rotation.x = Math.PI / 2; sash.position.y = .32; demon.add(sash);
+  const chest = glowSprite(0xff2a55, .9, .9); chest.position.set(0, 1.1, .6); demon.add(chest);
+
+  // shoulders / mantle
+  for (const s of [-1, 1]) {
+    const sh = new THREE.Mesh(new THREE.SphereGeometry(.34, 20, 14), darkMat);
+    sh.scale.set(1.2, .7, 1); sh.position.set(s * .72, 1.32, 0); demon.add(sh);
+    for (let k = 0; k < 3; k++) {
+      const sp = new THREE.Mesh(new THREE.ConeGeometry(.07, .5 - k * .1, 8), darkMat);
+      sp.position.set(s * (.9 + k * .08), 1.55 + k * .05, 0);
+      sp.rotation.z = -s * (.6 + k * .25); demon.add(sp);
+    }
+  }
+
+  // neck + head
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(.13, .16, .3, 12), skinMat); neck.position.y = 1.65; demon.add(neck);
+  const head = new THREE.Group(); head.position.set(0, 1.92, 0); demon.add(head);
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(.36, 28, 20), skinMat);
+  skull.scale.set(.9, 1.08, .95); head.add(skull);
+  const jaw = new THREE.Mesh(new THREE.ConeGeometry(.22, .3, 16), skinMat);
+  jaw.rotation.x = Math.PI; jaw.position.set(0, -.28, .1); jaw.scale.z = .8; head.add(jaw);
+  // brow
+  const brow = new THREE.Mesh(new THREE.BoxGeometry(.5, .04, .08), darkMat);
+  brow.position.set(0, .1, .3); head.add(brow);
+  // eyes
+  const eyes = [];
+  for (const s of [-1, 1]) {
+    const e = glowSprite(0xff1030, .34, 1); e.position.set(s * .13, .04, .33); head.add(e); eyes.push(e);
+    const core = glowSprite(0xffe0d0, .1, 1); core.position.set(s * .13, .04, .35); head.add(core);
+  }
+  const mark = glowSprite(0xff2040, .22, 1); mark.position.set(0, .24, .34); head.add(mark);
+
+  // horns
+  const hornGeo = taperTube(new THREE.CatmullRomCurve3([
+    new THREE.Vector3(.22, .18, .02), new THREE.Vector3(.46, .42, -.02),
+    new THREE.Vector3(.5, .85, -.18), new THREE.Vector3(.26, 1.15, -.38)]), .075, .004, 28, 10);
+  for (const s of [-1, 1]) {
+    const h = new THREE.Mesh(hornGeo, darkMat); h.scale.x = s; head.add(h);
+  }
+
+  // flowing silver hair (animated lines)
+  const STR = 110, PTS = 16;
+  const hairRoots = [];
+  const hairIdx = [];
+  for (let s = 0; s < STR; s++) {
+    const a = Math.PI * (0.95 + Math.random() * 1.1);
+    hairRoots.push({ x: Math.cos(a) * .33, y: .1 + Math.random() * .3, z: Math.sin(a) * .33 - .02, ph: Math.random() * 6.28, len: .7 + Math.random() * .9 });
+    for (let k = 0; k < PTS - 1; k++) { const b = (s * PTS + k); hairIdx.push(b, b + 1); }
+  }
+  const hairGeo = new THREE.BufferGeometry();
+  const hairArr = new Float32Array(STR * PTS * 3);
+  hairGeo.setAttribute('position', new THREE.BufferAttribute(hairArr, 3));
+  hairGeo.setIndex(hairIdx);
+  const hair = new THREE.LineSegments(hairGeo, new THREE.LineBasicMaterial({ color: 0xe8d6e6, transparent: true, opacity: .55 }));
+  hair.frustumCulled = false; head.add(hair);
+
+  // arms (sleeves) raised around the orb
+  const ORB = new THREE.Vector3(0, .85, 1.15);
+  for (const s of [-1, 1]) {
+    const arm = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(s * .75, 1.3, 0), new THREE.Vector3(s * 1.35, 1.0, .35),
+      new THREE.Vector3(s * 1.1, .75, .95), new THREE.Vector3(s * .42, .85, 1.1)]);
+    demon.add(new THREE.Mesh(taperTube(arm, .2, .09, 28, 12), robeMat));
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(.1, 12, 10), skinMat);
+    hand.position.set(s * .38, .85, 1.1); demon.add(hand);
+    for (let f = 0; f < 4; f++) {
+      const fi = new THREE.Mesh(new THREE.CylinderGeometry(.012, .02, .2, 6), skinMat);
+      fi.position.set(s * (.3 - f * .018), .9 + (f - 1.5) * .03, 1.2 + f * .01);
+      fi.rotation.set(Math.PI / 2.4, 0, s * .4); demon.add(fi);
+    }
+  }
+
+  // ── power orb ──
+  const orbMat = new THREE.ShaderMaterial({
+    uniforms: { time: { value: 0 }, charge: { value: 0 } },
+    vertexShader: `varying vec3 vN; varying vec3 vV; varying vec3 vO;
+      void main(){ vO = position; vN = normalize(normalMatrix*normal);
+        vec4 mv = modelViewMatrix*vec4(position,1.); vV = normalize(-mv.xyz); gl_Position = projectionMatrix*mv; }`,
+    fragmentShader: `uniform float time; uniform float charge; varying vec3 vN; varying vec3 vV; varying vec3 vO;
+      void main(){
+        float f = pow(1.-abs(dot(normalize(vN),normalize(vV))), 2.2);
+        float s = sin(vO.x*14.+time*3.)*sin(vO.y*14.-time*2.2)*sin(vO.z*14.+time*2.7);
+        vec3 c = mix(vec3(.04,0.,.02), vec3(1.,.08,.2), f);
+        c += vec3(.9,.1,.2)*smoothstep(.15,1.,s)*.7;
+        c += vec3(1.,.6,.5)*charge*.6;
+        gl_FragColor = vec4(c,1.);
+      }`
+  });
+  const orbGroup = new THREE.Group(); orbGroup.position.copy(ORB); demon.add(orbGroup);
+  const orb = new THREE.Mesh(new THREE.SphereGeometry(.32, 40, 28), orbMat); orbGroup.add(orb);
+  const orbGlow = glowSprite(0xff2040, 2.4, .9); orbGroup.add(orbGlow);
+  const orbRings = [];
+  for (let i = 0; i < 3; i++) {
+    const r = new THREE.Mesh(new THREE.TorusGeometry(.5 + i * .12, .008, 6, 60),
+      new THREE.MeshBasicMaterial({ color: 0xff4060, transparent: true, opacity: .8, blending: THREE.AdditiveBlending }));
+    r.rotation.set(Math.random() * 3, Math.random() * 3, 0); orbGroup.add(r); orbRings.push(r);
+  }
+  // lightning
+  const BOLTS = 6, BPTS = 14, bolts = [];
+  for (let i = 0; i < BOLTS; i++) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(BPTS * 3), 3));
+    const l = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0xff7088, transparent: true, opacity: .9, blending: THREE.AdditiveBlending }));
+    l.frustumCulled = false; orbGroup.add(l); bolts.push(l);
+  }
+  function rebolt(l) {
+    const a = l.geometry.attributes.position, dir = new THREE.Vector3(Math.random() - .5, Math.random() - .5, Math.random() - .5).normalize();
+    const len = 1.0 + Math.random() * 1.2;
+    for (let i = 0; i < BPTS; i++) {
+      const u = i / (BPTS - 1), j = (i === 0 ? 0 : .12 * (1 - u * .4));
+      a.setXYZ(i, dir.x * (.3 + u * len) + (Math.random() - .5) * j, dir.y * (.3 + u * len) + (Math.random() - .5) * j, dir.z * (.3 + u * len) + (Math.random() - .5) * j);
+    }
+    a.needsUpdate = true;
+  }
+
+  // ── halo ──
+  const halo = new THREE.Group(); halo.position.set(0, 1.95, -.55); demon.add(halo);
+  const haloMat = new THREE.MeshBasicMaterial({ color: 0xff3a3a, transparent: true, opacity: .95, blending: THREE.AdditiveBlending });
+  const goldMat = new THREE.MeshBasicMaterial({ color: 0xffb84a, transparent: true, opacity: .9, blending: THREE.AdditiveBlending });
+  const haloRings = [];
+  [[1.15, .03, goldMat], [1.4, .015, haloMat], [1.7, .03, goldMat], [1.9, .012, haloMat]].forEach(([r, t, m]) => {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(r, t, 8, 120), m); halo.add(ring); haloRings.push(ring);
+  });
+  const spikes = new THREE.Group(); halo.add(spikes);
+  for (let i = 0; i < 24; i++) {
+    const a = i / 24 * Math.PI * 2, long = i % 2 === 0;
+    const sp = new THREE.Mesh(new THREE.ConeGeometry(.04, long ? .6 : .32, 6), goldMat);
+    sp.position.set(Math.cos(a) * (long ? 2.2 : 2.05), Math.sin(a) * (long ? 2.2 : 2.05), 0);
+    sp.rotation.z = a - Math.PI / 2; spikes.add(sp);
+  }
+  // rune ring on halo
+  const runeRing = (() => {
+    const S = 512, c = document.createElement('canvas'); c.width = c.height = S;
+    const g = c.getContext('2d'); g.translate(S / 2, S / 2);
+    g.fillStyle = '#ffd27a'; g.shadowColor = '#ff7a1a'; g.shadowBlur = 8;
+    g.font = '26px "Noto Serif CJK SC","Songti SC","SimSun",serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    const t = '天魔降世萬魔俯首血染蒼穹';
+    for (let i = 0; i < 36; i++) { g.save(); g.rotate(i / 36 * Math.PI * 2); g.translate(0, -218); g.fillText(t[i % t.length], 0, 0); g.restore(); }
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.4),
+      new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+    halo.add(m); return m;
+  })();
+  const haloGlow = glowSprite(0xff2a3a, 7, .55); halo.add(haloGlow);
+
+  // ── wings ──
+  const FEATHERS = [3.4, 3.8, 3.95, 3.7, 3.2, 2.6, 2.0];
+  function makeWing(side) {
+    const wing = new THREE.Group();
+    wing.position.set(side * .4, 1.3, -.35);
+    wing.scale.x = side;
+    wing.rotation.y = side * .55;
+    const pivots = [];
+    // bone
+    const bone = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, 0), new THREE.Vector3(.9, .7, 0), new THREE.Vector3(1.9, .95, 0), new THREE.Vector3(2.9, .5, 0)]);
+    wing.add(new THREE.Mesh(taperTube(bone, .08, .02, 20, 8), darkMat));
+    for (let layer = 0; layer < 2; layer++) {
+      FEATHERS.forEach((L0, i) => {
+        const L = L0 * (layer ? .62 : 1), w = L * .1;
+        const sh = new THREE.Shape();
+        sh.moveTo(0, 0);
+        sh.bezierCurveTo(w * 1.7, L * .15, w * 1.3, L * .72, 0, L);
+        sh.bezierCurveTo(-w * 1.0, L * .72, -w * 1.7, L * .15, 0, 0);
+        const geo = new THREE.ShapeGeometry(sh, 16);
+        const mat = new THREE.MeshStandardMaterial({
+          color: 0x0b0206, emissive: layer ? 0x5a0a1c : 0x2e0510, emissiveIntensity: .9,
+          roughness: .6, metalness: .3, side: THREE.DoubleSide
+        });
+        const f = new THREE.Mesh(geo, mat);
+        const edge = new THREE.LineSegments(new THREE.EdgesGeometry(geo),
+          new THREE.LineBasicMaterial({ color: 0xff2a50, transparent: true, opacity: .55, blending: THREE.AdditiveBlending }));
+        const pv = new THREE.Group();
+        pv.position.set(0.15 + (i * .12), .1 + i * .06, -layer * .04);
+        pv.rotation.z = -(.22 + i * (1.35 / (FEATHERS.length - 1)) + layer * .09);
+        pv.add(f); pv.add(edge); wing.add(pv);
+        pivots.push({ pv, base: pv.rotation.z, i, layer });
+      });
+    }
+    demon.add(wing);
+    return { wing, pivots, side };
+  }
+  const wings = [makeWing(1), makeWing(-1)];
+
+  // ───────────────────────── embers / souls ─────────────────────────
+  const N = 2200;
+  const eP = new Float32Array(N * 3), eC = new Float32Array(N * 3);
+  const eA = new Float32Array(N), eR = new Float32Array(N), eY = new Float32Array(N), eS = new Float32Array(N);
+  const palette = [new THREE.Color(0xff1a3a), new THREE.Color(0xff6a2a), new THREE.Color(0xffa0b0), new THREE.Color(0xb00030)];
+  function resetEmber(i, init) {
+    eA[i] = Math.random() * 6.283;
+    eR[i] = 0.8 + Math.pow(Math.random(), 1.6) * 8;
+    eY[i] = init ? Math.random() * 12 : Math.random() * .5;
+    eS[i] = .5 + Math.random() * 1.8;
+    const c = palette[(Math.random() * palette.length) | 0];
+    eC.set([c.r, c.g, c.b], i * 3);
+  }
+  for (let i = 0; i < N; i++) resetEmber(i, true);
+  const eGeo = new THREE.BufferGeometry();
+  eGeo.setAttribute('position', new THREE.BufferAttribute(eP, 3));
+  eGeo.setAttribute('color', new THREE.BufferAttribute(eC, 3));
+  const embers = new THREE.Points(eGeo, new THREE.PointsMaterial({
+    size: .22, map: GLOW, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: .9
+  }));
+  embers.frustumCulled = false; scene.add(embers);
+
+  // ───────────────────────── shockwaves ─────────────────────────
+  const waves = [];
+  let charge = 0;
+  function unleash() {
+    charge = 1;
+    for (let k = 0; k < 2; k++) {
+      const m = new THREE.Mesh(new THREE.RingGeometry(.92, 1, 96),
+        new THREE.MeshBasicMaterial({ color: k ? 0xffb84a : 0xff1f44, transparent: true, opacity: 1, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false }));
+      m.rotation.x = -Math.PI / 2; m.position.y = .08; scene.add(m);
+      waves.push({ m, age: -k * .18 });
+    }
+    document.getElementById('hint').style.opacity = 0;
+  }
+
+  // ───────────────────────── input / camera ─────────────────────────
+  const mouse = { x: 0, y: 0 };
+  let dist = 14, distTarget = 14, yaw = 0, pitch = .15, autoYaw = 0;
+  addEventListener('pointermove', e => { mouse.x = e.clientX / innerWidth * 2 - 1; mouse.y = e.clientY / innerHeight * 2 - 1; });
+  addEventListener('pointerdown', unleash);
+  addEventListener('wheel', e => { distTarget = Math.min(24, Math.max(7, distTarget + e.deltaY * .01)); }, { passive: true });
+  addEventListener('resize', () => {
+    renderer.setSize(innerWidth, innerHeight);
+    camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  });
+
+  // ───────────────────────── main loop ─────────────────────────
+  const clock = new THREE.Clock();
+  let t = 0, boltTimer = 0;
+  const tmp = new THREE.Vector3();
+
+  function animate() {
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), .05); t += dt;
+    charge = Math.max(0, charge - dt * .55);
+    const ch = charge * charge;
+
+    // levitation
+    demon.position.y = BASE_Y + Math.sin(t * 1.1) * .18;
+    demon.rotation.y = Math.sin(t * .4) * .12;
+    demon.rotation.z = Math.sin(t * .7) * .015;
+
+    // robe hem flutter
+    const rp = robeGeo.attributes.position.array;
+    for (let i = 0; i < rp.length; i += 3) {
+      const x = robeBase[i], y = robeBase[i + 1], z = robeBase[i + 2];
+      const f = Math.min(1, Math.max(0, (-.2 - y) / 1.5));
+      if (f > 0) {
+        const ang = Math.atan2(z, x), w = Math.sin(ang * 5 + t * 2.2 + y * 3) * f;
+        const k = 1 + w * (.12 + ch * .1);
+        rp[i] = x * k; rp[i + 1] = y + w * .07; rp[i + 2] = z * k;
+      }
+    }
+    robeGeo.attributes.position.needsUpdate = true;
+
+    // hair
+    for (let s = 0; s < STR; s++) {
+      const r = hairRoots[s];
+      for (let k = 0; k < PTS; k++) {
+        const u = k / (PTS - 1), L = r.len;
+        const sway = Math.sin(t * 1.8 + u * 5 + r.ph);
+        hairArr[(s * PTS + k) * 3] = r.x * (1 + u * .5) + sway * .35 * u * u * L;
+        hairArr[(s * PTS + k) * 3 + 1] = r.y + u * .5 * L - u * u * .9 * L + Math.cos(t * 1.3 + u * 4 + r.ph) * .18 * u * u + ch * u * .6;
+        hairArr[(s * PTS + k) * 3 + 2] = r.z * (1 + u * .5) - u * 1.5 * L + Math.sin(t * 1.1 + u * 3 + r.ph) * .2 * u;
+      }
+    }
+    hairGeo.attributes.position.needsUpdate = true;
+
+    // eyes pulse
+    const ep = .8 + Math.sin(t * 3) * .15 + ch * .8;
+    eyes.forEach(e => { e.scale.set(.34 * ep + .1, .34 * ep + .1, 1); });
+    mark.material.opacity = .7 + Math.sin(t * 2) * .3;
+
+    // halo
+    halo.rotation.z += dt * (.12 + ch * 1.6);
+    runeRing.rotation.z -= dt * (.35 + ch * 2);
+    spikes.rotation.z -= dt * (.2 + ch * 1.2);
+    haloRings.forEach((r, i) => { r.rotation.x = Math.sin(t * .5 + i) * .08; r.rotation.y = Math.cos(t * .4 + i) * .08; });
+    haloGlow.material.opacity = .45 + Math.sin(t * 2) * .1 + ch * .5;
+    haloGlow.scale.setScalar(7 + ch * 4);
+
+    // wings
+    wings.forEach(({ wing, pivots, side }) => {
+      const flap = Math.sin(t * 1.3) * .1 + Math.sin(t * 15) * .25 * ch + ch * .35;
+      wing.rotation.z = side * flap;
+      wing.rotation.y = side * (.55 - ch * .35);
+      pivots.forEach(p => { p.pv.rotation.z = p.base + Math.sin(t * 1.3 + p.i * .35 - p.layer) * .035 - ch * p.i * .02; });
+    });
+
+    // orb
+    orbMat.uniforms.time.value = t; orbMat.uniforms.charge.value = ch;
+    orbGroup.rotation.y += dt;
+    orbGroup.scale.setScalar(1 + Math.sin(t * 4) * .05 + ch * .8);
+    orbRings.forEach((r, i) => { r.rotation.x += dt * (.9 + i * .5); r.rotation.y += dt * (.6 - i * .3); });
+    orbGlow.material.opacity = .75 + Math.sin(t * 5) * .15;
+    orbGroup.getWorldPosition(tmp); orbLight.position.copy(tmp);
+    orbLight.intensity = 3.5 + Math.sin(t * 6) * .8 + ch * 14;
+    rim.intensity = 3.2 + Math.sin(t * 1.7) * .6 + ch * 6;
+
+    boltTimer -= dt;
+    if (boltTimer <= 0) {
+      boltTimer = .06 + Math.random() * .08 - ch * .04;
+      bolts.forEach(l => { l.visible = Math.random() < .35 + ch * .6; if (l.visible) rebolt(l); });
+    }
+
+    // embers
+    for (let i = 0; i < N; i++) {
+      eY[i] += eS[i] * dt * (1 + ch * 3);
+      eA[i] += dt * (.5 / (eR[i] * .35 + .7)) * (1 + ch * 2);
+      const rad = eR[i] * (1 + eY[i] * .015) * (1 - Math.min(1, eY[i] / 18) * .3);
+      eP[i * 3] = Math.cos(eA[i]) * rad;
+      eP[i * 3 + 1] = eY[i];
+      eP[i * 3 + 2] = Math.sin(eA[i]) * rad;
+      if (eY[i] > 16) resetEmber(i, false);
+    }
+    eGeo.attributes.position.needsUpdate = true;
+    eGeo.attributes.color.needsUpdate = true;
+
+    // magic circle
+    circleSpin.rotation.y += dt * (.12 + ch * 1.2);
+
+    // shockwaves
+    for (let i = waves.length - 1; i >= 0; i--) {
+      const w = waves[i]; w.age += dt;
+      if (w.age < 0) continue;
+      const k = w.age / 2.2;
+      w.m.scale.setScalar(1 + k * 38);
+      w.m.material.opacity = Math.max(0, 1 - k);
+      if (k >= 1) { scene.remove(w.m); w.m.geometry.dispose(); w.m.material.dispose(); waves.splice(i, 1); }
+    }
+
+    // camera
+    autoYaw += dt * .06;
+    const ty = autoYaw + mouse.x * -.7, tp = .12 + (-mouse.y) * .12 + .06;
+    yaw += (ty - yaw) * .04; pitch += (tp - pitch) * .04;
+    dist += (distTarget - dist) * .06;
+    const sh = ch * .25;
+    camera.position.set(
+      TARGET.x + Math.sin(yaw) * Math.cos(pitch) * dist + (Math.random() - .5) * sh,
+      TARGET.y + Math.sin(pitch) * dist + 1 + (Math.random() - .5) * sh,
+      TARGET.z + Math.cos(yaw) * Math.cos(pitch) * dist);
+    camera.lookAt(TARGET);
+
+    moonGroup.lookAt(camera.position);
+    renderer.render(scene, camera);
+  }
+  animate();
+})();
+</script>
+</body>
+</html>
