@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>With all my love</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@1,400&family=Great+Vibes&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; height: 100%; background: #0a0412; overflow: hidden; }
+  canvas { display: block; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  #words {
+    position: fixed; left: 0; right: 0; top: 5vh; text-align: center; pointer-events: none;
+    opacity: 0; animation: appear 4s ease 1.2s forwards;
+  }
+  #title {
+    font: 400 clamp(44px, 8.5vw, 88px)/1.1 "Great Vibes", "Snell Roundhand", Georgia, serif;
+    color: #ffe3ee;
+    text-shadow: 0 0 20px rgba(255, 80, 150, 0.85), 0 0 60px rgba(255, 60, 140, 0.5);
+  }
+  #for {
+    margin-top: 4px;
+    font: italic 400 clamp(20px, 3.4vw, 30px) "Cormorant Garamond", Georgia, serif;
+    color: #ffc4da; letter-spacing: 0.06em; text-shadow: 0 0 14px rgba(255, 80, 150, 0.6);
+  }
+  #hint {
+    position: fixed; left: 0; right: 0; bottom: 24px; text-align: center; pointer-events: none;
+    font: italic 400 18px "Cormorant Garamond", Georgia, serif; color: rgba(255, 225, 238, 0.65);
+    transition: opacity 1.6s ease;
+  }
+  #hint.hide { opacity: 0; }
+  @keyframes appear { to { opacity: 1; } }
+</style>
+</head>
+<body>
+<div id="words">
+  <div id="title">with all my love</div>
+  <div id="for"></div>
+</div>
+<div id="hint">Drag to look around, scroll to zoom, tap to send hearts</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// Personal touch: open the file as love-galaxy-2.html?to=Anna to add "for Anna" under the title
+const to = new URLSearchParams(location.search).get('to');
+if (to) document.getElementById('for').textContent = 'for ' + to;
+
+// ---------- Setup ----------
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 300);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const world = new THREE.Group();
+scene.add(world);
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const speed = reduceMotion ? 0.25 : 1;
+
+const uTime = { value: 0 }, uPixel = { value: renderer.getPixelRatio() };
+const uBoost = { value: 0 }, uAge = { value: 99 };
+
+// ---------- Helpers ----------
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const cols = list => list.map(c => new THREE.Color(c));
+const rgb = c => [c.r, c.g, c.b];
+const pts = (uniforms, vertexShader, fragmentShader, additive = true) => new THREE.ShaderMaterial({
+  uniforms, vertexShader, fragmentShader, transparent: true, depthWrite: false,
+  blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending
+});
+function canvasTex(size, draw) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = size;
+  draw(cv.getContext('2d')); return new THREE.CanvasTexture(cv);
+}
+// A cloud with fixed positions (galaxy, heart, dust)
+function cloud(n, fill) {
+  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3);
+  const size = new Float32Array(n), phase = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = fill(i);
+    pos.set(o.p, i * 3); col.set(rgb(o.c), i * 3); size[i] = o.s; phase[i] = Math.random();
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('aColor',   new THREE.BufferAttribute(col, 3));
+  g.setAttribute('aSize',    new THREE.BufferAttribute(size, 1));
+  g.setAttribute('aPhase',   new THREE.BufferAttribute(phase, 1));
+  return g;
+}
+// Particles whose motion is computed entirely in the shader (hearts, petals, burst)
+function seedGeo(n, palette, s0, s1) {
+  const seed = new Float32Array(n * 3), col = new Float32Array(n * 3), size = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    seed.set([Math.random(), Math.random(), Math.random()], i * 3);
+    col.set(rgb(pick(palette)), i * 3);
+    size[i] = s0 + Math.random() * (s1 - s0);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+  g.setAttribute('aSeed',  new THREE.BufferAttribute(seed, 3));
+  g.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('aSize',  new THREE.BufferAttribute(size, 1));
+  return g;
+}
+function add(geo, mat) {
+  const p = new THREE.Points(geo, mat); p.frustumCulled = false; world.add(p); return p;
+}
+
+// ---------- Textures ----------
+scene.background = canvasTex(256, g => {            // a warm plum haze instead of flat black
+  const gr = g.createRadialGradient(128, 128, 0, 128, 128, 180);
+  gr.addColorStop(0, '#431140'); gr.addColorStop(0.5, '#1d0a28'); gr.addColorStop(1, '#0a0412');
+  g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+});
+const glowTex = canvasTex(128, g => {
+  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,230,240,0.9)'); gr.addColorStop(0.3, 'rgba(255,70,140,0.5)');
+  gr.addColorStop(1, 'rgba(255,40,120,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+});
+const heartTex = canvasTex(128, g => {
+  g.translate(64, 68); g.scale(1.2, 1.2);
+  g.beginPath(); g.moveTo(0, 30);
+  g.bezierCurveTo(-62, -12, -26, -58, 0, -24);
+  g.bezierCurveTo(26, -58, 62, -12, 0, 30);
+  g.closePath();
+  g.shadowColor = 'white'; g.shadowBlur = 12;
+  const gr = g.createRadialGradient(0, -8, 0, 0, -8, 46);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0.7)');
+  g.fillStyle = gr; g.fill();
+});
+const petalTex = canvasTex(128, g => {
+  g.translate(64, 64);
+  g.beginPath(); g.moveTo(0, 50);
+  g.bezierCurveTo(-52, 10, -36, -46, 0, -36);
+  g.bezierCurveTo(36, -46, 52, 10, 0, 50);
+  g.closePath();
+  const gr = g.createLinearGradient(0, -40, 0, 50);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(235,190,208,1)');
+  g.fillStyle = gr; g.fill();
+});
+
+// ---------- Spiral galaxy and fairy dust (one shared star shader) ----------
+const starMat = pts({ uTime, uPixel }, `
+  attribute vec3 aColor; attribute float aSize; attribute float aPhase;
+  uniform float uTime; uniform float uPixel;
+  varying vec3 vColor; varying float vTwinkle;
+  void main() {
+    vec3 p = position;
+    float r = length(p.xz);
+    float ang = uTime * 0.35 / (0.6 + r * 0.25);
+    float c = cos(ang), s = sin(ang);
+    p.xz = mat2(c, -s, s, c) * p.xz;
+    p.y += sin(uTime * 0.8 + aPhase * 6.2831 + r * 0.6) * 0.12;
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_Position = projectionMatrix * mv;
+    gl_PointSize = aSize * uPixel * (60.0 / -mv.z);
+    vColor = aColor;
+    vTwinkle = 0.55 + 0.45 * sin(uTime * 2.0 + aPhase * 40.0);
+  }`, `
+  varying vec3 vColor; varying float vTwinkle;
+  void main() {
+    float d = length(gl_PointCoord - 0.5);
+    gl_FragColor = vec4(vColor * vTwinkle, pow(smoothstep(0.5, 0.0, d), 2.0));
+  }`);
+
+const ARMS = 4, RADIUS = 11;
+const gal = cols(['#ffd9b0', '#ff4f93', '#8a5cff']);
+add(cloud(22000, i => {
+  const r = Math.pow(Math.random(), 1.5) * RADIUS + 0.4;
+  const a = (i % ARMS) / ARMS * Math.PI * 2 + r * 0.5;
+  const sc = () => Math.pow(Math.random(), 2.6) * (Math.random() < 0.5 ? 1 : -1) * (0.25 + r * 0.16);
+  const t = r / RADIUS;
+  const c = t < 0.4 ? gal[0].clone().lerp(gal[1], t / 0.4) : gal[1].clone().lerp(gal[2], (t - 0.4) / 0.6);
+  return { p: [Math.cos(a) * r + sc(), sc() * 0.5, Math.sin(a) * r + sc()], c, s: 0.5 + Math.random() * 1.6 };
+}), starMat);
+
+const dust = cols(['#ffe8a8', '#ffffff', '#ffb3c9']);
+add(cloud(520, () => {                                // golden dust orbiting the heart
+  const th = Math.random() * 6.283, ph = Math.acos(2 * Math.random() - 1), r = 2.3 + Math.random() * 2.6;
+  return { p: [r * Math.sin(ph) * Math.cos(th), r * Math.cos(ph) * 0.6, r * Math.sin(ph) * Math.sin(th)],
+           c: pick(dust), s: 0.6 + Math.random() * 1.2 };
+}), starMat);
+
+// ---------- The beating heart ----------
+const hc = cols(['#ff2e63', '#ff6b9a', '#ffb3c9', '#ffffff']);
+const heartGroup = new THREE.Group(); world.add(heartGroup);
+const S = 0.11;
+heartGroup.add(new THREE.Points(cloud(10000, () => {
+  const outline = Math.random() < 0.18;               // a brighter rim keeps the shape crisp
+  const t = Math.random() * Math.PI * 2;
+  const k = outline ? 1 : Math.pow(Math.random(), 0.35);
+  const hx = 16 * Math.pow(Math.sin(t), 3);
+  const hy = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+  const depth = outline ? 0.8 : Math.sqrt(Math.max(0, 1 - k * k)) * 7 + 0.6;
+  return {
+    p: [hx * k * S + (Math.random() - 0.5) * 0.04, (hy + 2.5) * k * S + (Math.random() - 0.5) * 0.04,
+        (Math.random() - 0.5) * depth * S * 2.4],
+    c: outline ? hc[Math.random() < 0.5 ? 1 : 3] : hc[Math.random() < 0.08 ? 3 : Math.floor(Math.random() * 3)],
+    s: outline ? 1.3 + Math.random() * 0.9 : 0.6 + Math.random() * 1.2
+  };
+}), pts({ uTime, uPixel, uBoost }, `
+  attribute vec3 aColor; attribute float aSize; attribute float aPhase;
+  uniform float uTime; uniform float uPixel; uniform float uBoost;
+  varying vec3 vColor; varying float vGlow;
+  void main() {
+    float b = pow(max(0.0, sin(uTime * 3.2)), 8.0)            // "lub-dub"
+            + 0.6 * pow(max(0.0, sin(uTime * 3.2 - 1.0)), 8.0) + uBoost;
+    vec3 p = position * (1.0 + 0.14 * b);
+    p += normalize(position + 0.001) * sin(uTime * 2.0 + aPhase * 30.0) * 0.025;
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_Position = projectionMatrix * mv;
+    gl_PointSize = aSize * uPixel * (55.0 / -mv.z) * (1.0 + 0.3 * b);
+    vColor = aColor;
+    vGlow = 0.7 + 0.3 * b + 0.2 * sin(uTime * 2.5 + aPhase * 40.0);
+  }`, `
+  varying vec3 vColor; varying float vGlow;
+  void main() {
+    float d = length(gl_PointCoord - 0.5);
+    gl_FragColor = vec4(vColor * vGlow, pow(smoothstep(0.5, 0.0, d), 1.6));
+  }`)));
+
+const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: glowTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+const heartHalo = new THREE.Sprite(new THREE.SpriteMaterial({   // a heart-shaped glow behind the heart
+  map: heartTex, color: 0xff4d88, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+world.add(glow, heartHalo);
+
+// ---------- Hearts rising, petals falling, hearts bursting ----------
+const heartFrag = `
+  uniform sampler2D uMap; varying vec3 vColor; varying float vAlpha;
+  void main() {
+    vec4 tex = texture2D(uMap, vec2(gl_PointCoord.x, 1.0 - gl_PointCoord.y));
+    gl_FragColor = vec4(vColor, tex.a * vAlpha * 0.85);
+  }`;
+
+add(seedGeo(70, cols(['#ff4d88', '#ff8fb3', '#ffc2d6', '#ffe08a', '#ffffff']), 3, 7),
+  pts({ uTime, uPixel, uMap: { value: heartTex } }, `
+  attribute vec3 aSeed; attribute vec3 aColor; attribute float aSize;
+  uniform float uTime; uniform float uPixel;
+  varying vec3 vColor; varying float vAlpha;
+  void main() {
+    float life = fract(aSeed.y + uTime * (0.02 + aSeed.z * 0.03));
+    float ang = aSeed.x * 6.2831, rad = 3.5 + aSeed.z * 8.0;
+    vec3 p = vec3(cos(ang) * rad + sin(uTime * 0.7 + aSeed.x * 20.0) * 0.8, life * 18.0 - 7.0,
+                  sin(ang) * rad + cos(uTime * 0.5 + aSeed.z * 20.0) * 0.8);
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_Position = projectionMatrix * mv;
+    gl_PointSize = clamp(aSize * uPixel * (90.0 / -mv.z), 2.0, 90.0 * uPixel);
+    vColor = aColor;
+    vAlpha = smoothstep(0.0, 0.15, life) * smoothstep(1.0, 0.7, life);
+  }`, heartFrag));
+
+add(seedGeo(90, cols(['#ff8fb3', '#ffb3c9', '#ff6b9a', '#ffd0dd']), 4, 8),
+  pts({ uTime, uPixel, uMap: { value: petalTex } }, `
+  attribute vec3 aSeed; attribute vec3 aColor; attribute float aSize;
+  uniform float uTime; uniform float uPixel;
+  varying vec3 vColor; varying float vAlpha; varying float vAngle;
+  void main() {
+    float life = fract(aSeed.y + uTime * (0.018 + aSeed.z * 0.02));
+    float ang = aSeed.x * 6.2831, rad = 2.5 + aSeed.z * 9.0;
+    vec3 p = vec3(cos(ang) * rad + sin(uTime * 0.6 + aSeed.x * 30.0) * 1.2, 9.0 - life * 18.0,
+                  sin(ang) * rad + cos(uTime * 0.45 + aSeed.y * 30.0) * 1.2);
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_Position = projectionMatrix * mv;
+    float flutter = 0.55 + 0.45 * abs(sin(uTime * 1.3 + aSeed.x * 20.0));   // tumbling in the air
+    gl_PointSize = clamp(aSize * uPixel * flutter * (90.0 / -mv.z), 2.0, 80.0 * uPixel);
+    vColor = aColor;
+    vAngle = uTime * (0.4 + aSeed.z) + aSeed.x * 6.2831;
+    vAlpha = smoothstep(0.0, 0.1, life) * smoothstep(1.0, 0.85, life);
+  }`, `
+  uniform sampler2D uMap; varying vec3 vColor; varying float vAlpha; varying float vAngle;
+  void main() {
+    vec2 uv = gl_PointCoord - 0.5;
+    float c = cos(vAngle), s = sin(vAngle);
+    uv = mat2(c, -s, s, c) * uv + 0.5;
+    vec4 tex = texture2D(uMap, vec2(uv.x, 1.0 - uv.y));
+    gl_FragColor = vec4(vColor * tex.rgb, tex.a * vAlpha * 0.9);
+  }`, false));
+
+add(seedGeo(60, cols(['#ff4d88', '#ff8fb3', '#ffc2d6', '#ffe08a', '#ffffff']), 4, 8),
+  pts({ uPixel, uAge, uMap: { value: heartTex } }, `
+  attribute vec3 aSeed; attribute vec3 aColor; attribute float aSize;
+  uniform float uAge; uniform float uPixel;
+  varying vec3 vColor; varying float vAlpha;
+  void main() {
+    float th = aSeed.x * 6.2831, ph = acos(2.0 * aSeed.y - 1.0);
+    vec3 dir = vec3(sin(ph) * cos(th), cos(ph) * 0.8 + 0.3, sin(ph) * sin(th));
+    float t = max(uAge, 0.0);
+    vec3 p = dir * (2.5 + aSeed.z * 3.5) * (1.0 - exp(-t * 1.6));
+    p.y -= 0.4 * t * t;
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_Position = projectionMatrix * mv;
+    gl_PointSize = clamp(aSize * uPixel * (90.0 / -mv.z), 2.0, 90.0 * uPixel);
+    vColor = aColor;
+    vAlpha = smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.6, 2.6, t));
+  }`, heartFrag));
+
+// ---------- Distant stars ----------
+const STARS = 2500, sp = new Float32Array(STARS * 3);
+for (let i = 0; i < STARS; i++) {
+  const r = 70 + Math.random() * 80, th = Math.random() * Math.PI * 2, ph = Math.acos(2 * Math.random() - 1);
+  sp.set([r * Math.sin(ph) * Math.cos(th), r * Math.cos(ph), r * Math.sin(ph) * Math.sin(th)], i * 3);
+}
+const sg = new THREE.BufferGeometry();
+sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+const stars = new THREE.Points(sg, new THREE.PointsMaterial({
+  color: 0xffd0e4, size: 1.4, sizeAttenuation: false, transparent: true, opacity: 0.7, depthWrite: false }));
+scene.add(stars);
+
+// ---------- Interaction ----------
+const hint = document.getElementById('hint');
+let targetX = 0.1, targetY = 0, rotX = 0.1, rotY = 0;
+let zoom = 34, zoomTarget = 16, boost = 0, burstStart = -99;      // starts far away and glides in
+let dragging = false, lastX = 0, lastY = 0, downX = 0, downY = 0;
+const clock = new THREE.Clock();
+
+addEventListener('pointerdown', e => {
+  dragging = true; lastX = downX = e.clientX; lastY = downY = e.clientY;
+  hint.classList.add('hide');
+});
+addEventListener('pointermove', e => {
+  if (!dragging) return;
+  targetY += (e.clientX - lastX) * 0.006;
+  targetX = Math.max(-1.2, Math.min(1.2, targetX + (e.clientY - lastY) * 0.004));
+  lastX = e.clientX; lastY = e.clientY;
+});
+addEventListener('pointerup', e => {
+  dragging = false;
+  if (Math.hypot(e.clientX - downX, e.clientY - downY) < 6) {      // a tap: big heartbeat plus a burst of hearts
+    boost = 1; burstStart = clock.getElapsedTime();
+  }
+});
+addEventListener('pointercancel', () => dragging = false);
+addEventListener('wheel', e => {
+  zoomTarget = Math.max(6, Math.min(30, zoomTarget + e.deltaY * 0.01));
+  hint.classList.add('hide');
+}, { passive: true });
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+setTimeout(() => hint.classList.add('hide'), 9000);
+
+// ---------- Animate ----------
+function tick() {
+  const raw = clock.getElapsedTime(), t = raw * speed;
+  uTime.value = t;
+  uAge.value = raw - burstStart;
+  boost *= 0.94;
+  uBoost.value = boost;
+
+  if (!dragging) targetY += 0.0008 * speed;
+  rotX += (targetX - rotX) * 0.06;
+  rotY += (targetY - rotY) * 0.06;
+  world.rotation.set(rotX, rotY, 0);
+
+  heartGroup.rotation.y = Math.sin(t * 0.6) * 0.7;
+  heartGroup.position.y = Math.sin(t * 0.9) * 0.15;
+
+  const beat = Math.pow(Math.max(0, Math.sin(t * 3.2)), 8);
+  glow.scale.setScalar(8 + beat * 1.5 + boost * 4);
+  glow.material.opacity = 0.75 + 0.25 * Math.sin(t * 1.5);
+  heartHalo.scale.setScalar(6.4 + beat * 0.9 + boost * 2.2);
+  heartHalo.material.opacity = 0.28 + beat * 0.2 + boost * 0.2;
+
+  zoom += (zoomTarget - zoom) * 0.035;
+  camera.position.set(0, zoom * 0.38 + Math.sin(t * 0.3) * 0.4, zoom);
+  camera.lookAt(0, 0, 0);
+
+  stars.rotation.y = t * 0.01;
+  renderer.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+tick();
+</script>
+</body>
+</html>
