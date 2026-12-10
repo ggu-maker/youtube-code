@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pixel Meadow</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0d1a14; overflow: hidden; }
+  body { display: grid; place-items: center; }
+  body::after { content: ""; position: fixed; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at center, transparent 55%, rgba(0,10,5,.45) 100%); }
+  canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; cursor: pointer; }
+  .hint { position: fixed; bottom: 10px; left: 0; right: 0; text-align: center; z-index: 2;
+    font: 12px/1 ui-monospace, Menlo, Consolas, monospace; color: rgba(255,255,255,.6);
+    text-shadow: 0 1px 2px rgba(0,0,0,.6); pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hint" id="hint"></div>
+
+<script>
+(() => {
+  const W = 320, H = 180, SH = 120, TAU = Math.PI * 2;
+  const cv = document.getElementById('c'), g = cv.getContext('2d'), hint = document.getElementById('hint');
+  cv.width = W; cv.height = H; g.imageSmoothingEnabled = false;
+  function fit() {
+    let s = Math.min(innerWidth / W, innerHeight / H); if (s >= 3) s = Math.floor(s);
+    cv.style.width = W * s + 'px'; cv.style.height = H * s + 'px';
+  }
+  addEventListener('resize', fit); fit();
+
+  // ---------- helpers ----------
+  const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  const rgb = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+  const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+  let seed = 11;
+  const rnd = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const wind = (x, t) => Math.sin(t * 1.4 + x * .03) + Math.sin(t * 3.1 + x * .09) * .4;
+  function disc(cx, cy, r, col, a = 1) {
+    g.globalAlpha = a; g.fillStyle = col;
+    for (let dy = -r; dy <= r; dy++) { const w = Math.floor(Math.sqrt(r * r - dy * dy + .5)); g.fillRect(cx - w, cy + dy, w * 2 + 1, 1); }
+    g.globalAlpha = 1;
+  }
+  function ell(cx, cy, rx, ry, col, a = 1) {
+    g.globalAlpha = a; g.fillStyle = col;
+    for (let dy = -ry; dy <= ry; dy++) { const w = Math.floor(rx * Math.sqrt(1 - (dy / ry) ** 2)); g.fillRect(cx - w, cy + dy, w * 2 + 1, 1); }
+    g.globalAlpha = 1;
+  }
+
+  // ---------- moods (the light changes between these) ----------
+  const M = [
+    { n: 'morning', top: '#8fd3f4', bot: '#fff1c9', sun: '#fff4b8', far: '#a6d8c0', mid: '#74c47e', fd: '#2f7a48', fl: '#86d86c', ga: '#3fa04a', gb: '#7fd45a', wt: '#62c4d8', tint: '#ffe0a0', sx: 240, sy: 50, ta: .07, warm: 0 },
+    { n: 'midday', top: '#3a9ff0', bot: '#cdf2ff', sun: '#ffffff', far: '#90cdb4', mid: '#5cbb66', fd: '#23703d', fl: '#6fd35c', ga: '#359c3f', gb: '#6fcf4f', wt: '#3fb2dc', tint: '#ffffff', sx: 180, sy: 26, ta: 0, warm: 0 },
+    { n: 'golden hour', top: '#6b4fae', bot: '#ffb267', sun: '#ffd37a', far: '#b690a8', mid: '#86ad62', fd: '#37653a', fl: '#c7d95c', ga: '#4f9a3e', gb: '#b2d25e', wt: '#ee9c78', tint: '#ff9a4a', sx: 80, sy: 96, ta: .13, warm: 1 },
+  ].map(m => { const o = { n: m.n }; for (const k in m) if (k !== 'n') o[k] = typeof m[k] === 'string' ? hex(m[k]) : m[k]; return o; });
+  const cur = JSON.parse(JSON.stringify(M[0]));
+  let mood = 0, moodTimer = 0;
+  const setMood = i => { mood = i % M.length; moodTimer = 0; hint.textContent = 'click to change the light \u00b7 ' + M[mood].n; };
+  setMood(0);
+  addEventListener('pointerdown', () => setMood(mood + 1));
+
+  // ---------- sky (ordered dither) ----------
+  const sky = g.createImageData(W, SH), BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  function drawSky() {
+    const S = 10, d = sky.data;
+    for (let y = 0; y < SH; y++) {
+      const v = Math.pow(y / (SH - 1), 1.2) * S, b = Math.floor(v), f = v - b;
+      const c0 = mix(cur.top, cur.bot, Math.min(b, S) / S), c1 = mix(cur.top, cur.bot, Math.min(b + 1, S) / S);
+      for (let x = 0; x < W; x++) {
+        const c = f > (BAYER[(y & 3) * 4 + (x & 3)] + .5) / 16 ? c1 : c0, i = (y * W + x) * 4;
+        d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255;
+      }
+    }
+    g.putImageData(sky, 0, 0);
+  }
+
+  function drawSun(t) {
+    const x = Math.round(cur.sx), y = Math.round(cur.sy), col = rgb(cur.sun);
+    disc(x, y, 26, col, .06); disc(x, y, 19, col, .09); disc(x, y, 13, col, .14);
+    for (let i = 0; i < 12; i++) {
+      const a = i * TAU / 12 + t * .08;
+      for (let r = 16; r < 34; r += 2) { g.fillStyle = rgb(cur.sun, .2 * (1 - (r - 16) / 18)); g.fillRect(Math.round(x + Math.cos(a) * r), Math.round(y + Math.sin(a) * r), 1, 1); }
+    }
+    disc(x, y, 8, col);
+  }
+
+  // ---------- clouds & birds ----------
+  const clouds = Array.from({ length: 5 }, () => ({ x: rnd() * 400, y: 10 + rnd() * 40 | 0, s: 1 + rnd() * .8, sp: 2 + rnd() * 3 }));
+  const PUFF = [[0, 0, 7], [9, -3, 9], [19, 0, 7], [9, 2, 6]];
+  function drawClouds(t) {
+    const lit = mix(cur.bot, [255, 255, 255], .75), shade = mix(lit, cur.top, .3), hi = mix(lit, [255, 255, 255], .6);
+    for (const c of clouds) {
+      const x = ((c.x + t * c.sp) % 400) - 40;
+      for (const [dx, dy, r] of PUFF) disc(Math.round(x + dx * c.s), Math.round(c.y + dy * c.s + 2), Math.round(r * c.s), rgb(shade));
+      for (const [dx, dy, r] of PUFF) disc(Math.round(x + dx * c.s), Math.round(c.y + dy * c.s), Math.round(r * c.s), rgb(lit));
+      disc(Math.round(x + 8 * c.s), Math.round(c.y - 4 * c.s), Math.round(5 * c.s), rgb(hi), .8);
+    }
+  }
+  const birds = Array.from({ length: 6 }, (_, i) => ({ x: rnd() * W, y: 20 + rnd() * 40, sp: 14 + rnd() * 8, ph: rnd() * TAU }));
+  function drawBirds(t, dt) {
+    g.fillStyle = rgb(mix(cur.top, [20, 30, 50], .6));
+    for (const b of birds) {
+      b.x += b.sp * dt; if (b.x > W + 10) { b.x = -10; b.y = 20 + rnd() * 40; }
+      const x = Math.round(b.x), y = Math.round(b.y + Math.sin(t * 1.2 + b.ph) * 3), up = Math.sin(t * 9 + b.ph) > 0;
+      g.fillRect(x, y, 1, 1);
+      if (up) { g.fillRect(x - 1, y - 1, 1, 1); g.fillRect(x - 2, y - 2, 1, 1); g.fillRect(x + 1, y - 1, 1, 1); g.fillRect(x + 2, y - 2, 1, 1); }
+      else { g.fillRect(x - 1, y, 1, 1); g.fillRect(x - 2, y + 1, 1, 1); g.fillRect(x + 1, y, 1, 1); g.fillRect(x + 2, y + 1, 1, 1); }
+    }
+  }
+
+  // ---------- hills ----------
+  const HL = [
+    { base: 100, c: [[2, 9, .3], [5, 4, 1.7], [9, 2, 3.1]], sp: 1.2 },
+    { base: 114, c: [[3, 7, 2], [6, 3, .5], [13, 1.5, 4]], sp: 2.6 },
+  ];
+  const hillY = (L, x, s) => { let h = 0; for (const [k, a, p] of L.c) h += a * Math.sin(TAU * k * (x + s) / W + p); return Math.round(L.base - h); };
+  function drawHill(L, col, t) {
+    const s = t * L.sp, c = rgb(col), rim = rgb(mix(col, [255, 255, 200], .3)), sh = rgb(mix(col, [0, 30, 20], .2));
+    for (let x = 0; x < W; x++) {
+      const y = hillY(L, x, s);
+      g.fillStyle = c; g.fillRect(x, y, 1, 140 - y);
+      g.fillStyle = sh; g.fillRect(x, y + 8 + ((x * 7) % 5), 1, 2);
+      g.fillStyle = rim; g.fillRect(x, y, 1, 2);
+    }
+  }
+  const mtrees = Array.from({ length: 16 }, (_, i) => ({ x: i * W / 16 + rnd() * 10, r: 3 + (rnd() * 2 | 0) }));
+  function drawMidTrees(t) {
+    const s = t * HL[1].sp, dk = rgb(mix(cur.fd, cur.mid, .35)), lt = rgb(mix(cur.fl, cur.mid, .3)), tr = rgb(mix(cur.fd, [30, 20, 10], .5));
+    for (const m of mtrees) {
+      const wx = m.x, sx = Math.round(((wx - s) % W + W) % W), y = hillY(HL[1], wx, 0);
+      g.fillStyle = tr; g.fillRect(sx, y - 3, 1, 3);
+      disc(sx, y - 3 - m.r, m.r, dk); disc(sx - 1, y - 4 - m.r, m.r - 2, lt);
+    }
+  }
+
+  // ---------- foreground terrain ----------
+  const gt = x => 124 + Math.round(4 * Math.sin(x * .021 + .8) + 2 * Math.sin(x * .057));
+  const wt = x => 160 + Math.round(3 * Math.sin(x * .025 + 2));
+  const speckles = Array.from({ length: 260 }, () => { const x = rnd() * W | 0; return { x, y: gt(x) + 4 + (rnd() * (wt(x) - gt(x) - 6) | 0), k: rnd() < .5 }; });
+  function drawGround() {
+    const base = rgb(cur.ga), lite = rgb(mix(cur.ga, cur.gb, .6)), dark = rgb(mix(cur.ga, [0, 30, 20], .3));
+    for (let x = 0; x < W; x++) {
+      const y = gt(x);
+      g.fillStyle = base; g.fillRect(x, y, 1, H - y);
+      g.fillStyle = lite; g.fillRect(x, y, 1, 4);
+      g.fillStyle = dark; g.fillRect(x, y + 28, 1, H - y - 28);
+    }
+    for (const s of speckles) { g.fillStyle = s.k ? lite : dark; g.fillRect(s.x, s.y, 2, 1); }
+  }
+
+  // ---------- big oak + swing ----------
+  const OX = 64, OY = gt(64) + 2;
+  const CAN = [[-18, -52, 14], [0, -62, 17], [18, -52, 14], [-8, -45, 12], [10, -44, 12], [0, -50, 14]];
+  const leaves = Array.from({ length: 90 }, () => { const [dx, dy, r] = CAN[rnd() * CAN.length | 0], a = rnd() * TAU, d = rnd() * r * .85;
+    return { x: dx + Math.cos(a) * d | 0, y: dy + Math.sin(a) * d | 0, ph: rnd() * TAU }; });
+  function drawOak(t) {
+    ell(OX + 8, OY, 28, 4, '#000', .2);
+    for (let i = 0; i < 42; i++) {
+      const w = 7 - Math.floor(i / 14), cx = OX + Math.round(Math.sin(i * .12) * 2), x0 = cx - (w >> 1);
+      g.fillStyle = '#6a4429'; g.fillRect(x0, OY - i, w, 1);
+      g.fillStyle = '#8a5d3a'; g.fillRect(x0 + w - 2, OY - i, 1, 1);
+      g.fillStyle = '#4a2f1d'; g.fillRect(x0, OY - i, 1, 1);
+    }
+    const sw = Math.round(wind(OX, t) * .8), dk = rgb(cur.fd), md = rgb(mix(cur.fd, cur.fl, .45)), lt = rgb(cur.fl);
+    for (const [dx, dy, r] of CAN) disc(OX + dx + sw, OY + dy, r, dk);
+    for (const [dx, dy, r] of CAN) disc(OX + dx + sw + 2, OY + dy - 2, r - 3, md);
+    for (const [dx, dy, r] of CAN) if (r > 8) disc(OX + dx + sw + 4, OY + dy - 4, r - 8, lt);
+    for (const l of leaves) {
+      const s = Math.sin(t * 2 + l.ph);
+      g.fillStyle = s > .3 ? rgb(mix(cur.fl, [255, 255, 220], .35)) : s < -.5 ? dk : lt;
+      g.fillRect(OX + l.x + sw, OY + l.y, 2, 1);
+    }
+    // swing
+    const ax = OX + 22 + sw, ay = OY - 42, a = .3 * Math.sin(t * 1.5);
+    g.fillStyle = '#6a4429'; g.fillRect(OX + 4, ay - 3, 18 + sw, 2);
+    g.fillStyle = '#e0d2a8';
+    for (let i = 0; i < 30; i++) { const px = Math.round(ax + Math.sin(a) * i); g.fillRect(px - 3, ay + i, 1, 1); g.fillRect(px + 3, ay + i, 1, 1); }
+    const px = Math.round(ax + Math.sin(a) * 30);
+    g.fillStyle = '#b07a40'; g.fillRect(px - 5, ay + 30, 11, 2);
+    g.fillStyle = '#d9a05a'; g.fillRect(px - 5, ay + 30, 11, 1);
+  }
+
+  // ---------- cottage ----------
+  const CX = 252, CY = gt(252) + 1, smoke = []; let smokeT = 0;
+  function drawCottage(t, dt) {
+    const y0 = CY - 22, wood = '#7a4a28';
+    ell(CX + 6, CY, 30, 3, '#000', .2);
+    g.fillStyle = '#8a5a48'; g.fillRect(CX + 10, y0 - 20, 6, 12);
+    g.fillStyle = '#6e4636'; g.fillRect(CX + 10, y0 - 20, 1, 12); g.fillRect(CX + 9, y0 - 21, 8, 2);
+    g.fillStyle = '#f3e3c4'; g.fillRect(CX - 19, y0, 38, 22);
+    g.fillStyle = '#d9c39b'; g.fillRect(CX - 19, CY - 3, 38, 3); g.fillRect(CX + 16, y0, 3, 22);
+    g.fillStyle = '#e6d2aa'; for (let i = 0; i < 14; i++) g.fillRect(CX - 18 + (i * 7) % 33, y0 + 3 + (i * 5) % 14, 3, 1);
+    for (let r = 0; r < 15; r++) {
+      const w = 8 + r * 3, x0 = CX - (w >> 1);
+      g.fillStyle = r % 3 === 2 ? '#9a372f' : '#b8473b'; g.fillRect(x0, y0 - 14 + r, w, 1);
+      g.fillStyle = '#d9644f'; g.fillRect(x0, y0 - 14 + r, 2, 1);
+    }
+    g.fillStyle = '#8f2f28'; g.fillRect(CX - 24, y0 + 1, 48, 2);
+    g.fillStyle = wood; g.fillRect(CX - 3, CY - 12, 7, 12); g.fillRect(CX - 2, CY - 13, 5, 1);
+    g.fillStyle = '#ffd27a'; g.fillRect(CX + 2, CY - 6, 1, 1);
+    const glass = rgb(mix(hex('#bfe3f2'), hex('#ffd27a'), cur.warm));
+    for (const wx of [CX - 15, CX + 8]) {
+      g.fillStyle = wood; g.fillRect(wx - 1, CY - 18, 10, 9);
+      g.fillStyle = glass; g.fillRect(wx, CY - 17, 8, 7);
+      g.fillStyle = wood; g.fillRect(wx + 3, CY - 17, 1, 7); g.fillRect(wx, CY - 14, 8, 1);
+      g.fillStyle = '#5a3418'; g.fillRect(wx - 1, CY - 9, 10, 2);
+      const fc = ['#ff7aa8', '#ffe066', '#ffffff'];
+      for (let i = 0; i < 5; i++) { g.fillStyle = i % 2 ? '#3fa04a' : fc[(i + wx) % 3]; g.fillRect(wx + i * 2 - 1, CY - 10 - (i % 2), 1, 1 + (i % 2)); }
+      if (cur.warm > .05) disc(wx + 4, CY - 14, 9, '#ffd27a', .12 * cur.warm);
+    }
+    smokeT += dt;
+    if (smokeT > .45) { smokeT = 0; smoke.push({ x: CX + 13, y: y0 - 22, l: 1 }); }
+    for (let i = smoke.length - 1; i >= 0; i--) {
+      const s = smoke[i]; s.y -= 8 * dt; s.x += (wind(s.x, t) * 2 + 4) * dt; s.l -= dt * .35;
+      if (s.l <= 0) { smoke.splice(i, 1); continue; }
+      disc(Math.round(s.x), Math.round(s.y), 1 + Math.round((1 - s.l) * 3), '#eef0f6', s.l * .55);
+    }
+  }
+
+  // ---------- river ----------
+  const glints = Array.from({ length: 60 }, () => ({ x: rnd() * W, y: 164 + rnd() * 14 | 0, sp: 4 + rnd() * 8, ph: rnd() * TAU, w: 2 + (rnd() * 4 | 0) }));
+  const pads = Array.from({ length: 7 }, (_, i) => ({ x: 30 + i * 42 + rnd() * 20 | 0, y: 168 + (rnd() * 9 | 0), ph: rnd() * TAU, f: i % 3 === 0 }));
+  function drawRiver(t) {
+    const wc = cur.wt, top = rgb(mix(wc, [255, 255, 255], .35)), mid = rgb(wc), deep = rgb(mix(wc, [10, 50, 70], .35));
+    for (let x = 0; x < W; x++) {
+      const y = wt(x);
+      g.fillStyle = top; g.fillRect(x, y, 1, 2);
+      g.fillStyle = mid; g.fillRect(x, y + 2, 1, H - y - 2);
+    }
+    g.fillStyle = deep; for (let y = 170; y < H; y += 3) g.fillRect(0, y, W, 1);
+    const gc = rgb(mix(cur.bot, [255, 255, 255], .7));
+    for (const s of glints) {
+      const x = Math.round((s.x + t * s.sp) % W), a = Math.pow(Math.max(0, Math.sin(t * 1.8 + s.ph)), 4);
+      if (a > .05 && s.y > wt(x) + 3) { g.fillStyle = rgb(mix(cur.bot, [255, 255, 255], .7), a * .85); g.fillRect(x, s.y, s.w, 1); }
+    }
+    for (const p of pads) {
+      const y = p.y + Math.round(Math.sin(t * 1.2 + p.ph) * .6);
+      ell(p.x, y, 7, 2, '#2b7a3c'); ell(p.x - 1, y - 1, 6, 1, '#4fb552');
+      g.fillStyle = rgb(mid); g.fillRect(p.x + 3, y, 4, 1);
+      if (p.f) { g.fillStyle = '#ff9ac4'; g.fillRect(p.x - 2, y - 3, 5, 2); g.fillStyle = '#fff'; g.fillRect(p.x - 1, y - 4, 3, 1); g.fillStyle = '#ffd84a'; g.fillRect(p.x, y - 3, 1, 1); }
+    }
+  }
+
+  // ---------- grass blades + flowers (sway in the wind) ----------
+  const FL = ['#ff7aa8', '#ffe066', '#ffffff', '#b48cff', '#ff9a5a'];
+  const items = [];
+  for (let i = 0; i < 760; i++) {
+    const x = rnd() * W | 0, y = gt(x) + 1 + (rnd() * (wt(x) - gt(x) - 2) | 0), depth = (y - 120) / 40;
+    const f = i < 90 ? rnd() * FL.length | 0 : -1;
+    items.push({ x, y, h: Math.round(3 + depth * 7 + rnd() * 3), k: rnd() * 3 | 0, f });
+  }
+  items.sort((a, b) => a.y - b.y);
+  function drawGrass(t) {
+    const cols = [rgb(cur.ga), rgb(cur.gb), rgb(mix(cur.ga, [0, 30, 20], .35))];
+    for (const b of items) {
+      const sw = wind(b.x, t) * (1 + b.h * .12);
+      g.fillStyle = cols[b.k];
+      let tx = 0;
+      for (let i = 0; i < b.h; i++) { tx = Math.round(sw * Math.pow(i / b.h, 1.6)); g.fillRect(b.x + tx, b.y - i, 1, 1); }
+      if (b.f >= 0) {
+        const hx = b.x + tx, hy = b.y - b.h, c = FL[b.f];
+        g.fillStyle = c; g.fillRect(hx - 1, hy, 3, 1); g.fillRect(hx, hy - 1, 1, 3);
+        g.fillStyle = b.f === 1 ? '#ff9a3a' : '#ffd84a'; g.fillRect(hx, hy, 1, 1);
+      }
+    }
+  }
+
+  // ---------- butterflies & drifting petals ----------
+  const BC = ['#ffb3d9', '#ffe066', '#9ad7ff', '#ffffff', '#ff9a5a'];
+  const flies = Array.from({ length: 7 }, (_, i) => ({ ax: 30 + rnd() * 260, ay: 118 + rnd() * 30, ph: rnd() * TAU, c: BC[i % BC.length] }));
+  function drawButterflies(t) {
+    for (const b of flies) {
+      const x = Math.round(b.ax + Math.sin(t * .7 + b.ph) * 30 + Math.sin(t * 1.9 + b.ph) * 6);
+      const y = Math.round(b.ay + Math.cos(t * .9 + b.ph) * 14 + Math.sin(t * 5 + b.ph));
+      const w = 1 + Math.round(Math.abs(Math.sin(t * 14 + b.ph)) * 2);
+      g.fillStyle = b.c; g.fillRect(x - w, y - 1, w, 2); g.fillRect(x + 1, y - 1, w, 2);
+      g.fillStyle = '#2a2a3a'; g.fillRect(x, y - 1, 1, 3);
+    }
+  }
+  const petals = Array.from({ length: 36 }, () => ({ x: rnd() * W, y: rnd() * H, vx: 12 + rnd() * 10, vy: 6 + rnd() * 6, ph: rnd() * TAU, w: rnd() < .6 }));
+  function drawPetals(t, dt) {
+    for (const p of petals) {
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      if (p.x > W + 4 || p.y > H) { p.x = -4; p.y = rnd() * 100; }
+      const x = Math.round(p.x), y = Math.round(p.y + Math.sin(t * 2 + p.ph) * 3);
+      g.fillStyle = p.w ? '#ffc2d9' : '#ffffff'; g.fillRect(x, y, p.w ? 2 : 1, 1);
+    }
+  }
+
+  // ---------- main loop ----------
+  let time = 0, last = performance.now();
+  function frame(now) {
+    const dt = Math.min(.05, (now - last) / 1000); last = now; time += dt;
+    moodTimer += dt; if (moodTimer > 26) setMood(mood + 1);
+    const tgt = M[mood], u = 1 - Math.exp(-dt * 1.6);
+    for (const k in tgt) { if (k === 'n') continue;
+      cur[k] = Array.isArray(tgt[k]) ? cur[k].map((v, i) => v + (tgt[k][i] - v) * u) : cur[k] + (tgt[k] - cur[k]) * u; }
+
+    drawSky(); drawSun(time); drawClouds(time); drawBirds(time, dt);
+    drawHill(HL[0], mix(cur.far, cur.bot, .15), time);
+    g.fillStyle = rgb(cur.bot, .3); g.fillRect(0, 100, W, 40);
+    drawHill(HL[1], cur.mid, time); drawMidTrees(time);
+    drawGround(); drawOak(time); drawCottage(time, dt);
+    drawRiver(time); drawGrass(time); drawButterflies(time); drawPetals(time, dt);
+
+    g.fillStyle = rgb(cur.tint, cur.ta); g.fillRect(0, 0, W, H);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
