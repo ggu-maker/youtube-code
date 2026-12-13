@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Runeblade - 3D Sword Animation</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #05040a; font-family: Georgia, serif; }
+  canvas { display: block; touch-action: none; }
+  h1 { position: fixed; top: 22px; width: 100%; text-align: center; color: #fff; font-weight: 400;
+       font-size: clamp(18px, 4vw, 30px); letter-spacing: .45em; text-shadow: 0 0 18px var(--glow);
+       pointer-events: none; }
+  .bar { position: fixed; left: 0; right: 0; display: flex; justify-content: center; flex-wrap: wrap;
+         gap: 8px; padding: 0 10px; }
+  #moves { bottom: 68px; }
+  #elements { bottom: 20px; }
+  button { background: rgba(255,255,255,.06); color: #eee; border: 1px solid rgba(255,255,255,.22);
+           border-radius: 30px; padding: 9px 18px; font: inherit; font-size: 14px; cursor: pointer; }
+  button:hover, button.on { border-color: var(--glow); box-shadow: 0 0 14px var(--glow); }
+  #flash { position: fixed; inset: 0; background: var(--glow); opacity: 0; pointer-events: none;
+           mix-blend-mode: screen; }
+  :root { --glow: #ff6a1a; }
+</style>
+</head>
+<body>
+<h1>RUNEBLADE</h1>
+<div id="flash"></div>
+
+<div class="bar" id="moves">
+  <button data-move="combo">Slash Combo (1)</button>
+  <button data-move="spin">Whirlwind (2)</button>
+  <button data-move="slam">Ground Slam (3)</button>
+  <button id="sound">Sound: Off</button>
+</div>
+<div class="bar" id="elements">
+  <button data-el="fire" class="on">Fire</button>
+  <button data-el="ice">Ice</button>
+  <button data-el="storm">Storm</button>
+  <button data-el="void">Void</button>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+/* ---------- Renderer, scene, camera ---------- */
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05040a);
+scene.fog = new THREE.FogExp2(0x05040a, 0.028);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 200);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 2.2, 0);
+controls.enableDamping = true;
+controls.enablePan = false;
+controls.minDistance = 5;
+controls.maxDistance = 22;
+controls.maxPolarAngle = Math.PI * 0.52;
+
+function frameCamera() {
+  const dist = camera.aspect < 1 ? Math.min(10 / camera.aspect * 0.9, 18) : 10.5;
+  camera.position.set(0, 3.2, dist);
+}
+frameCamera();
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.65, 0.5, 0.55);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+/* ---------- Elements (colour themes) ---------- */
+const ELEMENTS = {
+  fire:  { main: 0xff6a1a, hot: 0xffd27a, css: '#ff6a1a', rise:  1.3 },
+  ice:   { main: 0x35c8ff, hot: 0xd8f6ff, css: '#35c8ff', rise: -0.7 },
+  storm: { main: 0x8f7bff, hot: 0xffffff, css: '#8f7bff', rise:  0.3 },
+  void:  { main: 0xc0169c, hot: 0xff8ae8, css: '#d61fae', rise:  0.6 }
+};
+let element = ELEMENTS.fire;
+const uMain = { value: new THREE.Color(element.main) };
+const uHot  = { value: new THREE.Color(element.hot) };
+const uTime = { value: 0 };
+
+/* ---------- Sword ---------- */
+const sword = new THREE.Group();
+sword.rotation.order = 'YXZ';
+scene.add(sword);
+
+const BLADE_BASE = 0.18, BLADE_TIP = 3.5;
+
+function halfWidth(t) {            // t: 0 at guard, 1 at tip
+  if (t > 0.82) return 0.215 * (1 - (t - 0.82) / 0.18);
+  return 0.25 - 0.06 * Math.sin(t * Math.PI * 0.9) + 0.02 * t;
+}
+
+function makeBlade() {
+  const N = 60, pos = [];
+  const ring = i => {
+    const t = i / N, y = BLADE_BASE + t * (BLADE_TIP - BLADE_BASE);
+    const w = halfWidth(t), d = 0.065 * (1 - t * 0.55) * (t > 0.95 ? (1 - t) * 20 : 1);
+    const f = t < 0.72 ? 0.35 : 1;  // fuller (central groove)
+    return [[-w,y,0], [-w*.42,y,d], [0,y,d*f], [w*.42,y,d], [w,y,0],
+            [w*.42,y,-d], [0,y,-d*f], [-w*.42,y,-d]];
+  };
+  for (let i = 0; i < N; i++) {
+    const a = ring(i), b = ring(i + 1);
+    for (let j = 0; j < 8; j++) {
+      const k = (j + 1) % 8;
+      pos.push(...a[j], ...a[k], ...b[k],  ...a[j], ...b[k], ...b[j]);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+const steel = new THREE.MeshStandardMaterial({
+  color: 0xaab4c4, metalness: 1, roughness: 0.24, side: THREE.DoubleSide, flatShading: true });
+const gold = new THREE.MeshStandardMaterial({ color: 0xc79a45, metalness: 1, roughness: 0.3 });
+const leather = new THREE.MeshStandardMaterial({ color: 0x2a140c, roughness: 0.85 });
+const gemMat = new THREE.MeshStandardMaterial({
+  color: 0x111111, emissive: element.main, emissiveIntensity: 2.2, roughness: 0.1, flatShading: true });
+
+sword.add(new THREE.Mesh(makeBlade(), steel));
+
+// glowing cutting edges
+const edgeMat = new THREE.MeshBasicMaterial({ color: element.main });
+for (const side of [-1, 1]) {
+  const pts = [];
+  for (let i = 0; i <= 50; i++) {
+    const t = i / 50;
+    pts.push(new THREE.Vector3(side * halfWidth(t), BLADE_BASE + t * (BLADE_TIP - BLADE_BASE), 0));
+  }
+  const curve = new THREE.CatmullRomCurve3(pts);
+  sword.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 80, 0.009, 5), edgeMat));
+}
+
+// runes drawn procedurally on a canvas
+function runeTexture() {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 1024;
+  const x = c.getContext('2d');
+  x.strokeStyle = '#fff'; x.lineWidth = 4; x.lineCap = 'round';
+  x.shadowColor = '#fff'; x.shadowBlur = 8;
+  const glyphs = [
+    [[0,0,0,2],[0,0,1,.6],[0,1,1,1.6]], [[.5,0,.5,2],[0,.5,.5,0],[1,.5,.5,0]],
+    [[0,0,1,2],[1,0,0,2]],              [[0,0,0,2],[0,0,1,.5],[1,.5,0,1],[0,1,1,2]],
+    [[.5,0,.5,2],[0,1.4,.5,.9],[1,1.4,.5,.9]], [[0,0,0,2],[1,0,1,2],[0,.7,1,1.3]]
+  ];
+  for (let i = 0; i < 11; i++) {
+    for (const [a,b,d,e] of glyphs[(i * 5 + 2) % glyphs.length]) {
+      x.beginPath();
+      x.moveTo(20 + a * 24, 30 + i * 90 + b * 30);
+      x.lineTo(20 + d * 24, 30 + i * 90 + e * 30);
+      x.stroke();
+    }
+  }
+  return new THREE.CanvasTexture(c);
+}
+const runeMat = new THREE.MeshBasicMaterial({ map: runeTexture(), color: element.main,
+  transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+for (const s of [1, -1]) {
+  const p = new THREE.Mesh(new THREE.PlaneGeometry(0.15, 2.3), runeMat);
+  p.position.set(0, 1.45, s * 0.062);
+  if (s < 0) p.rotation.y = Math.PI;
+  sword.add(p);
+}
+
+// cross-guard with curved wings
+for (const s of [-1, 1]) {
+  const curve = new THREE.QuadraticBezierCurve3(
+    new THREE.Vector3(0, 0.08, 0), new THREE.Vector3(s * 0.55, -0.05, 0),
+    new THREE.Vector3(s * 0.82, 0.34, 0));
+  sword.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.075, 10), gold));
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.32, 6), gold);
+  tip.position.set(s * 0.87, 0.46, 0);
+  tip.rotation.z = -s * 0.4;
+  sword.add(tip);
+}
+const hub = new THREE.Mesh(new THREE.OctahedronGeometry(0.26), gold);
+hub.position.y = 0.09; hub.scale.set(1.1, 1, 0.65);
+sword.add(hub);
+for (const s of [1, -1]) {
+  const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.1), gemMat);
+  gem.position.set(0, 0.09, s * 0.16);
+  sword.add(gem);
+}
+
+// grip and pommel
+const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.075, 0.78, 16), leather);
+grip.position.y = -0.42;
+sword.add(grip);
+for (let i = 0; i < 8; i++) {
+  const wrap = new THREE.Mesh(new THREE.TorusGeometry(0.084, 0.012, 6, 24), i % 7 ? leather : gold);
+  wrap.position.y = -0.08 - i * 0.097;
+  wrap.rotation.x = Math.PI / 2 + 0.18;
+  sword.add(wrap);
+}
+const pommel = new THREE.Mesh(new THREE.DodecahedronGeometry(0.15), gold);
+pommel.position.y = -0.92;
+sword.add(pommel);
+const pommelGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.085), gemMat);
+pommelGem.position.y = -1.09;
+sword.add(pommelGem);
+
+// flame-like aura around the blade (noise shader)
+const noiseGLSL = `
+  float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+  float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }`;
+const auraMat = new THREE.ShaderMaterial({
+  uniforms: { uTime, uMain, uHot },
+  transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }`,
+  fragmentShader: `uniform float uTime; uniform vec3 uMain, uHot; varying vec2 vUv; ${noiseGLSL}
+    void main(){
+      float n = noise(vUv*vec2(6.,14.) - vec2(0.,uTime*4.))*.65 + noise(vUv*vec2(14.,30.) - vec2(0.,uTime*7.))*.35;
+      float x = abs(vUv.x-.5)*2.;
+      float shape = smoothstep(1.,.15, x + (n-.5)*.9) * smoothstep(0.,.08,vUv.y) * smoothstep(1.,.65,vUv.y);
+      float a = shape * smoothstep(.3,.85,n);
+      gl_FragColor = vec4(mix(uMain,uHot,a*.6), a*.65);
+    }`
+});
+const aura = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 3.9), auraMat);
+aura.position.set(0, 1.95, -0.02);
+sword.add(aura);
+
+const swordLight = new THREE.PointLight(element.main, 18, 12);
+swordLight.position.set(0, 1.6, 1.3);
+sword.add(swordLight);
+
+const key = new THREE.DirectionalLight(0xffffff, 1.4);
+key.position.set(3, 6, 5);
+scene.add(key);
+
+/* ---------- Ground and magic circle ---------- */
+const ground = new THREE.Mesh(new THREE.CircleGeometry(40, 64),
+  new THREE.MeshStandardMaterial({ color: 0x0b0a12, roughness: 0.7, metalness: 0.4, envMapIntensity: 0.15 }));
+ground.rotation.x = -Math.PI / 2;
+scene.add(ground);
+
+function circleTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 1024;
+  const x = c.getContext('2d');
+  x.translate(512, 512);
+  x.strokeStyle = '#fff';
+  for (const [r, w] of [[500,6],[470,2],[370,3],[200,4]]) {
+    x.lineWidth = w; x.beginPath(); x.arc(0, 0, r, 0, Math.PI * 2); x.stroke();
+  }
+  x.lineWidth = 3;
+  for (let k = 0; k < 2; k++) {          // hexagram
+    x.beginPath();
+    for (let i = 0; i <= 3; i++) {
+      const a = i * Math.PI * 2 / 3 + k * Math.PI / 3;
+      x[i ? 'lineTo' : 'moveTo'](Math.cos(a) * 370, Math.sin(a) * 370);
+    }
+    x.stroke();
+  }
+  for (let i = 0; i < 48; i++) {
+    x.save(); x.rotate(i * Math.PI / 24);
+    x.beginPath(); x.moveTo(-8, -455); x.lineTo(8, -430); x.lineTo(-8, -405);
+    x.moveTo(8, -455); x.lineTo(8, -385); x.stroke(); x.restore();
+  }
+  return new THREE.CanvasTexture(c);
+}
+const circleMat = new THREE.MeshBasicMaterial({ map: circleTexture(), color: element.main,
+  transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false });
+const circle = new THREE.Mesh(new THREE.PlaneGeometry(6.5, 6.5), circleMat);
+circle.rotation.x = -Math.PI / 2;
+circle.position.y = 0.01;
+scene.add(circle);
+
+/* ---------- Particles ---------- */
+function makeParticles(count, size) {
+  const pos = new Float32Array(count * 3).fill(-999);
+  const life = new Float32Array(count);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('life', new THREE.BufferAttribute(life, 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uMain, uHot, uSize: { value: size } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: `attribute float life; uniform float uSize; varying float vL;
+      void main(){ vL = life; vec4 mv = modelViewMatrix * vec4(position,1.);
+        gl_PointSize = uSize * life * (300. / -mv.z); gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: `uniform vec3 uMain, uHot; varying float vL;
+      void main(){ float d = length(gl_PointCoord-.5); if(d>.5 || vL<=0.) discard;
+        gl_FragColor = vec4(mix(uMain,uHot,vL*vL), smoothstep(.5,0.,d)*vL); }`
+  });
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  scene.add(points);
+  const vel = new Float32Array(count * 3), decay = new Float32Array(count);
+  let next = 0;
+  return {
+    emit(p, v, d) {
+      const i = next++ % count;
+      pos.set([p.x, p.y, p.z], i * 3);
+      vel.set([v.x, v.y, v.z], i * 3);
+      life[i] = 1; decay[i] = d;
+    },
+    update(dt, gravity) {
+      for (let i = 0; i < count; i++) {
+        if (life[i] <= 0) continue;
+        life[i] = Math.max(0, life[i] - decay[i] * dt);
+        vel[i*3+1] += gravity * dt;
+        for (let k = 0; k < 3; k++) pos[i*3+k] += vel[i*3+k] * dt;
+        if (pos[i*3+1] < 0.02) { pos[i*3+1] = 0.02; vel[i*3+1] *= -0.35; }
+      }
+      geo.attributes.position.needsUpdate = true;
+      geo.attributes.life.needsUpdate = true;
+    }
+  };
+}
+const embers = makeParticles(900, 0.11);
+const sparks = makeParticles(1200, 0.14);
+const dust = makeParticles(300, 0.06);
+
+const rand = (a = 1) => (Math.random() - 0.5) * 2 * a;
+const vP = new THREE.Vector3(), vV = new THREE.Vector3();
+
+/* ---------- Slash trail ---------- */
+const SEG = 48;
+const trailPos = new Float32Array(SEG * 2 * 3), trailA = new Float32Array(SEG * 2);
+const trailSide = new Float32Array(SEG * 2), idx = [];
+for (let i = 0; i < SEG; i++) {
+  trailSide[i*2+1] = 1;
+  if (i < SEG - 1) idx.push(i*2, i*2+1, i*2+2,  i*2+1, i*2+3, i*2+2);
+}
+const trailGeo = new THREE.BufferGeometry();
+trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
+trailGeo.setAttribute('alpha', new THREE.BufferAttribute(trailA, 1));
+trailGeo.setAttribute('side', new THREE.BufferAttribute(trailSide, 1));
+trailGeo.setIndex(idx);
+const trail = new THREE.Mesh(trailGeo, new THREE.ShaderMaterial({
+  uniforms: { uMain, uHot },
+  transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  vertexShader: `attribute float alpha, side; varying float vA, vS;
+    void main(){ vA = alpha; vS = side;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }`,
+  fragmentShader: `uniform vec3 uMain, uHot; varying float vA, vS;
+    void main(){ float edge = pow(vS, 3.);
+      gl_FragColor = vec4(mix(uMain,uHot,edge*vA), vA*(.15+.85*edge)); }`
+}));
+trail.frustumCulled = false;
+scene.add(trail);
+
+/* ---------- Lightning and shockwaves ---------- */
+const boltGeo = new THREE.BufferGeometry();
+boltGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6 * 16 * 2 * 3), 3));
+const bolts = new THREE.LineSegments(boltGeo, new THREE.LineBasicMaterial({
+  color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending }));
+bolts.frustumCulled = false;
+scene.add(bolts);
+
+function updateBolts(strength) {
+  bolts.visible = strength > 0;
+  if (!bolts.visible) return;
+  const p = boltGeo.attributes.position.array;
+  let n = 0;
+  for (let b = 0; b < 6; b++) {
+    const from = sword.localToWorld(new THREE.Vector3(0, 0.3 + Math.random() * 3, 0));
+    const to = from.clone().add(new THREE.Vector3(rand(strength), rand(strength), rand(strength)));
+    let prev = from.clone();
+    for (let s = 1; s <= 16; s++) {
+      const cur = from.clone().lerp(to, s / 16)
+        .add(new THREE.Vector3(rand(0.08), rand(0.08), rand(0.08)));
+      p.set([prev.x, prev.y, prev.z, cur.x, cur.y, cur.z], n);
+      n += 6; prev = cur;
+    }
+  }
+  boltGeo.attributes.position.needsUpdate = true;
+}
+
+const waves = [];
+function shockwave(delay = 0) {
+  const m = new THREE.Mesh(new THREE.RingGeometry(0.85, 1, 96),
+    new THREE.MeshBasicMaterial({ color: element.hot, transparent: true, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false }));
+  m.rotation.x = -Math.PI / 2;
+  m.position.y = 0.04;
+  scene.add(m);
+  waves.push({ m, age: -delay });
+}
+
+/* ---------- Sound (synthesised, no files) ---------- */
+let audio = null, soundOn = false;
+function noiseBurst(dur, from, to, vol) {
+  if (!soundOn) return;
+  const len = Math.floor(audio.sampleRate * dur);
+  const buf = audio.createBuffer(1, len, audio.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  const src = audio.createBufferSource(), f = audio.createBiquadFilter(), g = audio.createGain();
+  const t = audio.currentTime;
+  src.buffer = buf; f.type = 'bandpass'; f.Q.value = 1.4;
+  f.frequency.setValueAtTime(from, t);
+  f.frequency.exponentialRampToValueAtTime(to, t + dur);
+  g.gain.setValueAtTime(0.001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + dur * 0.3);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(f).connect(g).connect(audio.destination);
+  src.start();
+}
+
+/* ---------- Animation keyframes ---------- */
+// [time, x, y, z, rotX, rotY, rotZ, easing]
+const HOME = [0, 1.55, 0, 0, 0, 0];
+const PI = Math.PI;
+const MOVES = {
+  intro: [
+    [0,    0,9,0,     0,-4*PI,PI],
+    [1.1,  0,2.9,0,   0,0,PI, 'in'],
+    [1.9,  0,2.9,0,   0,0,PI],
+    [3.0,  ...HOME, 'io']
+  ],
+  combo: [
+    [0,    ...HOME],
+    [0.45, 1.3,2.1,0,     -0.2,0,-0.9, 'io'],
+    [0.68, -1.0,1.9,0.7,   0.5,0,2.3, 'in'],
+    [1.05, -1.3,2.1,0,    -0.2,0,1.0, 'io'],
+    [1.28, 1.0,1.9,0.7,    0.5,0,-2.3, 'in'],
+    [1.75, 0,2.4,-0.6,    -0.9,0,0, 'io'],
+    [2.0,  0,2.1,0.6,      2.15,0,0, 'in'],
+    [2.45, 0,2.1,0.6,      2.15,0,0],
+    [3.2,  ...HOME, 'io']
+  ],
+  spin: [
+    [0,    ...HOME],
+    [0.5,  0,2.0,0,   0,-0.8,1.5, 'io'],
+    [2.3,  0,2.0,0,   0,6*PI,1.5, 'io'],
+    [3.1,  0,1.55,0,  0,6*PI,0, 'io']
+  ],
+  slam: [
+    [0,    ...HOME],
+    [1.0,  0,4.2,0,   0,4*PI,PI, 'io'],
+    [1.35, 0,4.5,0,   0,4*PI,PI, 'io'],
+    [1.55, 0,2.9,0,   0,4*PI,PI, 'in'],
+    [2.7,  0,2.9,0,   0,4*PI,PI],
+    [3.7,  0,1.55,0,  0,4*PI,0, 'io']
+  ]
+};
+// moments when sounds and impacts fire
+const EVENTS = {
+  intro: [[1.1, 'impact']],
+  combo: [[0.45,'whoosh'], [1.05,'whoosh'], [1.75,'whoosh'], [2.0,'hit']],
+  spin:  [[0.5,'whoosh'], [1.0,'whoosh'], [1.45,'whoosh'], [1.9,'whoosh']],
+  slam:  [[1.35,'whoosh'], [1.55,'impact']]
+};
+const EASE = {
+  in: t => t * t * t,
+  io: t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+};
+
+function poseAt(name, t, out) {
+  if (!name) {                       // idle float
+    const e = uTime.value;
+    out.p.set(0, 1.55 + Math.sin(e * 1.6) * 0.12, 0);
+    out.r.set(0, Math.sin(e * 0.6) * 0.6, Math.sin(e * 0.9) * 0.04);
+    return;
+  }
+  const k = MOVES[name];
+  let i = 1;
+  while (i < k.length - 1 && t > k[i][0]) i++;
+  const a = k[i-1], b = k[i];
+  let u = THREE.MathUtils.clamp((t - a[0]) / (b[0] - a[0]), 0, 1);
+  u = b[7] ? EASE[b[7]](u) : u;
+  const L = j => a[j] + (b[j] - a[j]) * u;
+  out.p.set(L(1), L(2), L(3));
+  out.r.set(L(4), L(5), L(6));
+}
+
+let move = 'intro', moveT = 0, lastT = -1, shake = 0, flash = 0, idleTime = 0, autoIndex = 0;
+function play(name) {
+  if (move) return;
+  move = name; moveT = 0; lastT = -1;
+}
+
+function impact(big) {
+  const power = big ? 1 : 0.45;
+  const at = big ? new THREE.Vector3(0, 0.05, 0)
+                 : sword.localToWorld(new THREE.Vector3(0, BLADE_TIP, 0));
+  at.y = Math.max(at.y, 0.05);
+  for (let i = 0; i < 600 * power; i++) {
+    const a = Math.random() * PI * 2, s = 1 + Math.random() * 8 * power;
+    sparks.emit(at, vV.set(Math.cos(a) * s, Math.random() * 7 * power, Math.sin(a) * s),
+                0.5 + Math.random());
+  }
+  if (big) { shockwave(); shockwave(0.15); shockwave(0.3); }
+  shake = 0.45 * power;
+  flash = 0.55 * power;
+  noiseBurst(1.1 * power + 0.2, 600, 45, 0.9 * power);
+}
+
+/* ---------- Input ---------- */
+document.querySelectorAll('[data-move]').forEach(b => b.onclick = () => play(b.dataset.move));
+document.querySelectorAll('[data-el]').forEach(b => b.onclick = () => {
+  element = ELEMENTS[b.dataset.el];
+  uMain.value.set(element.main);
+  uHot.value.set(element.hot);
+  for (const m of [edgeMat, runeMat, circleMat, swordLight]) m.color.set(element.main);
+  gemMat.emissive.set(element.main);
+  document.documentElement.style.setProperty('--glow', element.css);
+  document.querySelectorAll('[data-el]').forEach(o => o.classList.toggle('on', o === b));
+  flash = 0.3;
+});
+document.getElementById('sound').onclick = e => {
+  audio ??= new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  soundOn = !soundOn;
+  e.target.textContent = 'Sound: ' + (soundOn ? 'On' : 'Off');
+};
+addEventListener('keydown', e => {
+  const m = { '1': 'combo', '2': 'spin', '3': 'slam' }[e.key];
+  if (m) play(m);
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+  frameCamera();
+});
+
+/* ---------- Main loop ---------- */
+const clock = new THREE.Clock();
+const pose = { p: new THREE.Vector3(), r: new THREE.Euler(0, 0, 0, 'YXZ') };
+const ghost = new THREE.Object3D();
+ghost.rotation.order = 'YXZ';
+const flashEl = document.getElementById('flash');
+const shakeOffset = new THREE.Vector3();
+
+function updateTrail() {
+  for (let i = 0; i < SEG; i++) {
+    const t = Math.max(0, moveT - i * 0.006);
+    poseAt(move, t, pose);
+    ghost.position.copy(pose.p);
+    ghost.rotation.copy(pose.r);
+    ghost.updateMatrix();
+    vP.set(0, 0.9, 0).applyMatrix4(ghost.matrix);
+    vV.set(0, BLADE_TIP, 0).applyMatrix4(ghost.matrix);
+    trailPos.set([vP.x, vP.y, vP.z, vV.x, vV.y, vV.z], i * 6);
+  }
+  // fade by how fast the tip is moving, so slow motion leaves no trail
+  for (let i = 0; i < SEG; i++) {
+    const a = i * 6 + 3, b = Math.min(i + 1, SEG - 1) * 6 + 3;
+    const speed = Math.hypot(trailPos[a]-trailPos[b], trailPos[a+1]-trailPos[b+1],
+                             trailPos[a+2]-trailPos[b+2]) / 0.006;
+    const alpha = move ? THREE.MathUtils.clamp((speed - 5) / 18, 0, 1) * (1 - i / SEG) : 0;
+    trailA[i*2] = trailA[i*2+1] = alpha;
+  }
+  trailGeo.attributes.position.needsUpdate = true;
+  trailGeo.attributes.alpha.needsUpdate = true;
+}
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  uTime.value += dt;
+
+  if (move) {
+    moveT += dt;
+  } else {
+    idleTime += dt;
+    if (idleTime > 3.5) play(['combo', 'spin', 'slam'][autoIndex++ % 3]);   // auto demo
+  }
+
+  poseAt(move, moveT, pose);
+  sword.position.copy(pose.p);
+  sword.rotation.copy(pose.r);
+  sword.updateMatrixWorld();
+  updateTrail();
+
+  if (move) {
+    idleTime = 0;
+    for (const [at, type] of EVENTS[move]) {
+      if (lastT < at && moveT >= at) {
+        if (type === 'whoosh') noiseBurst(0.3, 300, 2600, 0.5);
+        else impact(type === 'impact');
+      }
+    }
+    lastT = moveT;
+    const keys = MOVES[move];
+    if (moveT >= keys[keys.length - 1][0]) move = null;
+  }
+
+  // embers coming off the blade
+  for (let i = 0; i < 4; i++) {
+    sword.localToWorld(vP.set(rand(0.25), BLADE_BASE + Math.random() * 3.2, rand(0.1)));
+    embers.emit(vP, vV.set(rand(0.3), element.rise * Math.random() + rand(0.2), rand(0.3)),
+                0.6 + Math.random());
+  }
+  if (Math.random() < 0.5) {
+    dust.emit(vP.set(rand(7), Math.random() * 6, rand(7)), vV.set(rand(0.1), 0.15, rand(0.1)), 0.2);
+  }
+  embers.update(dt, 0);
+  sparks.update(dt, -9);
+  dust.update(dt, 0);
+
+  updateBolts(element === ELEMENTS.storm ? 0.7 : flash > 0.2 ? 1.4 : 0);
+
+  for (let i = waves.length - 1; i >= 0; i--) {
+    const w = waves[i];
+    w.age += dt;
+    const t = Math.max(0, w.age);
+    w.m.scale.setScalar(0.2 + t * 9);
+    w.m.material.opacity = w.age < 0 ? 0 : Math.max(0, 1 - t);
+    if (t > 1) {
+      scene.remove(w.m); w.m.geometry.dispose(); w.m.material.dispose();
+      waves.splice(i, 1);
+    }
+  }
+
+  circle.rotation.z += dt * (move ? 1.2 : 0.25);
+  circleMat.opacity = 0.4 + Math.sin(uTime.value * 2) * 0.1 + flash;
+  runeMat.opacity = 0.7 + Math.sin(uTime.value * 4) * 0.3;
+  swordLight.intensity = 9 + Math.sin(uTime.value * 13) * 1.5 + flash * 60;
+
+  flash = Math.max(0, flash - dt * 1.6);
+  flashEl.style.opacity = flash * 0.35;
+
+  controls.update();
+  shake = Math.max(0, shake - dt * 1.1);
+  shakeOffset.set(rand(shake), rand(shake), 0);
+  camera.position.add(shakeOffset);
+  composer.render();
+  camera.position.sub(shakeOffset);
+});
+</script>
+</body>
+</html>
