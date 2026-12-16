@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Void Leviathans</title>
+<meta name="claude:search" content="A living deep-space ecosystem on a canvas. Giant glowing star-whales swim through a drifting nebula, schools of light-fish flock around them and glowing plankton drifts in the dark. Move the cursor to lure the plankton, click to send out a pulse of light. Looks like a bioluminescent ocean in space, a calm screensaver.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+  :root { box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); --fg: #bfe6ff; --bg: #02030b; }
+  html, body { height: 100%; margin: 0; background: var(--bg); overflow: hidden; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: none; }
+  body::after { content: ""; position: fixed; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,6,.75) 100%); }
+  #ui { position: fixed; left: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); color: var(--fg); font-size: 13px; opacity: .7; pointer-events: none; line-height: 1.5; z-index: 2; text-shadow: 0 0 8px #000; }
+  #ui b { font-size: 16px; letter-spacing: .2em; font-weight: 600; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui"><b>VOID LEVIATHANS</b><br>Move to lure the plankton · Click to sing a pulse of light</div>
+<script>
+(function () {
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  const R = (a, b) => a + Math.random() * (b - a);
+  const N = 34;
+  let W, H, k, DPR, whales, plank, fish, stars, rings = [];
+  const ptr = { x: 0, y: 0, t: -1e9 };
+
+  function makeNeb() {
+    const c = document.createElement('canvas'); c.width = 320; c.height = 180;
+    const g = c.getContext('2d'); g.globalCompositeOperation = 'lighter';
+    const pal = [[110, 40, 255], [20, 160, 255], [255, 50, 150], [30, 230, 190]];
+    for (let i = 0; i < 26; i++) {
+      const p = pal[(Math.random() * 4) | 0], x = R(0, 320), y = R(0, 180), r = R(30, 110);
+      const gr = g.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, `rgba(${p},${R(.05, .16)})`); gr.addColorStop(1, `rgba(${p},0)`);
+      g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    return c;
+  }
+  const nebs = [makeNeb(), makeNeb()];
+
+  function mkWhale(s, h) {
+    const w = { s: s * k, h, a: R(0, 6.28), ph: R(0, 6.28), glow: 0, pos: [] };
+    w.len = w.s * 0.45;
+    const x = R(.25, .75) * W, y = R(.25, .75) * H;
+    for (let i = 0; i < N; i++) w.pos.push({ x: x - i * w.len * Math.cos(w.a), y: y - i * w.len * Math.sin(w.a) });
+    return w;
+  }
+
+  function init() {
+    DPR = Math.min(devicePixelRatio || 1, 2);
+    W = innerWidth; H = innerHeight;
+    cv.width = W * DPR; cv.height = H * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    k = Math.max(0.6, Math.min(1.4, Math.min(W, H) / 800));
+    ptr.x = W / 2; ptr.y = H / 2;
+    whales = [mkWhale(34, 190), mkWhale(25, 285), mkWhale(18, 335)];
+    const np = Math.min(900, Math.floor(W * H / 1800));
+    plank = Array.from({ length: np }, () => ({ x: R(0, W), y: R(0, H), vx: 0, vy: 0, s: R(1.1, 2.7) * k, c: (Math.random() * 3) | 0, tw: R(.8, 3), ph: R(0, 6.28) }));
+    fish = Array.from({ length: 70 }, () => ({ x: R(0, W), y: R(0, H), vx: R(-1, 1), vy: R(-1, 1) }));
+    stars = Array.from({ length: 220 }, () => ({ x: R(0, W), y: R(0, H), z: R(.2, 1), ph: R(0, 6.28) }));
+  }
+  addEventListener('resize', init);
+  cv.addEventListener('pointermove', e => { ptr.x = e.clientX; ptr.y = e.clientY; ptr.t = performance.now(); });
+  cv.addEventListener('pointerdown', e => {
+    ptr.x = e.clientX; ptr.y = e.clientY; ptr.t = performance.now();
+    rings.push({ x: e.clientX, y: e.clientY, r: 0, life: 1 });
+  });
+
+  const cols = ['rgb(120,230,255)', 'rgb(190,150,255)', 'rgb(255,170,220)'];
+
+  function updWhale(w, t, ds, now) {
+    const hd = w.pos[0];
+    let target = null;
+    if (now - ptr.t < 4000) {
+      const dx = ptr.x - hd.x, dy = ptr.y - hd.y;
+      if (Math.hypot(dx, dy) > 220) target = Math.atan2(dy, dx);
+    }
+    const m = 110;
+    if (hd.x < m || hd.x > W - m || hd.y < m || hd.y > H - m) target = Math.atan2(H / 2 - hd.y, W / 2 - hd.x);
+    if (target !== null) {
+      let d = target - w.a; d = Math.atan2(Math.sin(d), Math.cos(d));
+      w.a += Math.max(-0.02, Math.min(0.02, d)) * ds;
+    } else w.a += Math.sin(t * 0.3 + w.ph) * 0.006 * ds;
+    const sp = (1.1 + w.glow * 0.6) * k * ds;
+    hd.x += Math.cos(w.a) * sp; hd.y += Math.sin(w.a) * sp;
+    for (let i = 1; i < N; i++) {
+      const p = w.pos[i], q = w.pos[i - 1];
+      const dx = q.x - p.x, dy = q.y - p.y, d = Math.hypot(dx, dy) || 1;
+      p.x = q.x - dx / d * w.len; p.y = q.y - dy / d * w.len;
+    }
+    w.glow = Math.max(0, w.glow - 0.004 * ds);
+    for (const r of rings) {
+      if (Math.abs(Math.hypot(hd.x - r.x, hd.y - r.y) - r.r) < 24) w.glow = Math.min(1.5, w.glow + 0.05 * ds);
+    }
+  }
+
+  function drawWhale(w, t) {
+    const s = w.s, h = w.h, g = w.glow, C = [];
+    for (let i = 0; i < N; i++) {
+      const pa = w.pos[Math.max(0, i - 1)], pb = w.pos[Math.min(N - 1, i + 1)], p = w.pos[i];
+      let tx = pb.x - pa.x, ty = pb.y - pa.y; const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;
+      const tt = i / (N - 1);
+      const wd = s * Math.min(1, .35 + tt * 4) * Math.pow(1 - tt, .9);
+      const off = s * 0.5 * tt * Math.sin(t * 1.8 - i * .3 + w.ph);
+      C.push({ x: p.x - ty * off, y: p.y + tx * off, nx: -ty, ny: tx, tx, ty, wd });
+    }
+    ctx.fillStyle = `hsla(${h},85%,58%,${0.07 + g * 0.05})`;
+    ctx.strokeStyle = `hsla(${h},90%,72%,${0.38 + g * 0.3})`;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) { const c = C[i]; ctx[i ? 'lineTo' : 'moveTo'](c.x + c.nx * c.wd, c.y + c.ny * c.wd); }
+    for (let i = N - 1; i >= 0; i--) { const c = C[i]; ctx.lineTo(c.x - c.nx * c.wd, c.y - c.ny * c.wd); }
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+
+    ctx.strokeStyle = `hsla(${h},90%,75%,0.13)`;
+    ctx.beginPath();
+    for (let i = 3; i < N - 2; i += 3) { const c = C[i]; ctx.moveTo(c.x + c.nx * c.wd, c.y + c.ny * c.wd); ctx.lineTo(c.x - c.nx * c.wd, c.y - c.ny * c.wd); }
+    ctx.stroke();
+
+    ctx.fillStyle = `hsla(${h},85%,60%,0.08)`; ctx.strokeStyle = `hsla(${h},90%,75%,0.4)`;
+    const e = C[N - 1];
+    for (const sg of [1, -1]) {
+      ctx.beginPath(); ctx.moveTo(e.x, e.y);
+      ctx.quadraticCurveTo(e.x + e.nx * sg * s * 1.6 + e.tx * s * .2, e.y + e.ny * sg * s * 1.6 + e.ty * s * .2, e.x + e.nx * sg * s * 1.9 + e.tx * s * 1.5, e.y + e.ny * sg * s * 1.9 + e.ty * s * 1.5);
+      ctx.quadraticCurveTo(e.x + e.tx * s * .8, e.y + e.ty * s * .8, e.x, e.y);
+      ctx.fill(); ctx.stroke();
+    }
+    const f = C[6], flap = Math.sin(t * 1.8 + w.ph) * .3;
+    for (const sg of [1, -1]) {
+      const bx = f.x + f.nx * sg * f.wd, by = f.y + f.ny * sg * f.wd;
+      ctx.beginPath(); ctx.moveTo(bx, by);
+      ctx.quadraticCurveTo(bx + f.nx * sg * s * 1.2, by + f.ny * sg * s * 1.2, bx + f.nx * sg * s * 1.5 + f.tx * s * (1.6 + flap), by + f.ny * sg * s * 1.5 + f.ty * s * (1.6 + flap));
+      ctx.quadraticCurveTo(bx + f.tx * s * .8 + f.nx * sg * s * .3, by + f.ty * s * .8 + f.ny * sg * s * .3, bx + f.tx * s, by + f.ty * s);
+      ctx.fill(); ctx.stroke();
+    }
+
+    for (let i = 2; i < N - 2; i += 2) {
+      const c = C[i], a = (0.25 + 0.75 * Math.max(0, Math.sin(t * 2.2 - i * .45 + w.ph))) * (0.45 + g * 0.5);
+      ctx.fillStyle = `hsla(${h + 30},100%,80%,${a})`;
+      for (const sg of [1, -1]) { ctx.beginPath(); ctx.arc(c.x + c.nx * sg * c.wd * .55, c.y + c.ny * sg * c.wd * .55, 1.7 * k, 0, 6.3); ctx.fill(); }
+    }
+    const hc = C[2];
+    ctx.fillStyle = '#fff';
+    for (const sg of [1, -1]) { ctx.beginPath(); ctx.arc(hc.x + hc.nx * sg * hc.wd * .7, hc.y + hc.ny * sg * hc.wd * .7, 1.8 * k, 0, 6.3); ctx.fill(); }
+    const hp = C[1], gr = ctx.createRadialGradient(hp.x, hp.y, 0, hp.x, hp.y, s * 3.5);
+    gr.addColorStop(0, `hsla(${h},100%,70%,${0.08 + g * 0.3})`); gr.addColorStop(1, `hsla(${h},100%,70%,0)`);
+    ctx.fillStyle = gr; ctx.fillRect(hp.x - s * 4, hp.y - s * 4, s * 8, s * 8);
+  }
+
+  function updPlankton(t, ds, active) {
+    for (const p of plank) {
+      const a = Math.sin(p.x * .004 + t * .2) + Math.cos(p.y * .005 - t * .15);
+      p.vx += Math.cos(a * 2) * .012 * ds; p.vy += Math.sin(a * 2) * .012 * ds;
+      if (active) {
+        const dx = ptr.x - p.x, dy = ptr.y - p.y, d = Math.hypot(dx, dy);
+        if (d < 265 && d > 1) { const f = (1 - d / 265) * .07 * ds; p.vx += dx / d * f; p.vy += dy / d * f; }
+      }
+      for (const r of rings) {
+        const dx = p.x - r.x, dy = p.y - r.y, d = Math.hypot(dx, dy) || 1;
+        if (Math.abs(d - r.r) < 35) { p.vx += dx / d * r.life * ds; p.vy += dy / d * r.life * ds; }
+      }
+      p.vx *= .97; p.vy *= .97; p.x += p.vx * ds; p.y += p.vy * ds;
+      if (p.x < -10) p.x = W + 10; else if (p.x > W + 10) p.x = -10;
+      if (p.y < -10) p.y = H + 10; else if (p.y > H + 10) p.y = -10;
+      for (const w of whales) {
+        const hd = w.pos[0], dx = hd.x - p.x, dy = hd.y - p.y, rr = w.s * 1.7;
+        if (dx * dx + dy * dy < rr * rr) { p.x = R(0, W); p.y = R(0, H); p.vx = p.vy = 0; w.glow = Math.min(1.5, w.glow + .12); }
+      }
+    }
+  }
+
+  function updFish(ds, active) {
+    for (const a of fish) {
+      let cx = 0, cy = 0, ax = 0, ay = 0, sx = 0, sy = 0, c = 0;
+      for (const b of fish) {
+        if (a === b) continue;
+        const dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy;
+        if (d2 < 6400) { c++; cx += b.x; cy += b.y; ax += b.vx; ay += b.vy; if (d2 < 500) { sx -= dx; sy -= dy; } }
+      }
+      if (c) {
+        a.vx += ((cx / c - a.x) * .0008 + (ax / c - a.vx) * .04 + sx * .004) * ds;
+        a.vy += ((cy / c - a.y) * .0008 + (ay / c - a.vy) * .04 + sy * .004) * ds;
+      }
+      for (const w of whales) {
+        const dx = a.x - w.pos[0].x, dy = a.y - w.pos[0].y, d = Math.hypot(dx, dy) || 1, lim = 260 * k;
+        if (d < lim) { a.vx += dx / d * .08 * ds; a.vy += dy / d * .08 * ds; }
+      }
+      if (active) {
+        const dx = ptr.x - a.x, dy = ptr.y - a.y, d = Math.hypot(dx, dy) || 1;
+        if (d < 400) { a.vx += dx / d * .012 * ds; a.vy += dy / d * .012 * ds; }
+      }
+      const sp = Math.hypot(a.vx, a.vy) || 1, tgt = Math.max(1.4, Math.min(3, sp));
+      a.vx = a.vx / sp * tgt; a.vy = a.vy / sp * tgt;
+      a.x += a.vx * ds * k; a.y += a.vy * ds * k;
+      if (a.x < 0) a.x = W; else if (a.x > W) a.x = 0;
+      if (a.y < 0) a.y = H; else if (a.y > H) a.y = 0;
+    }
+  }
+
+  let last = performance.now(), time = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const dt = Math.min((now - last) / 1000, 0.05); last = now;
+    time += dt;
+    const ds = dt * 60, active = now - ptr.t < 4000;
+
+    for (const w of whales) updWhale(w, time, ds, now);
+    updPlankton(time, ds, active);
+    updFish(ds, active);
+    for (let i = rings.length - 1; i >= 0; i--) {
+      const r = rings[i]; r.r += 4 * ds; r.life = 1 - r.r / 700;
+      if (r.life <= 0) rings.splice(i, 1);
+    }
+
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    ctx.fillStyle = '#02030b'; ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'lighter';
+    const px = (ptr.x - W / 2), py = (ptr.y - H / 2);
+    ctx.globalAlpha = 0.75 + 0.25 * Math.sin(time * .2);
+    ctx.drawImage(nebs[0], -W * .15 + Math.sin(time * .03) * W * .06 - px * .02, -H * .15 + Math.cos(time * .027) * H * .05 - py * .02, W * 1.3, H * 1.3);
+    ctx.globalAlpha = 0.6 + 0.3 * Math.cos(time * .17);
+    ctx.drawImage(nebs[1], -W * .25 + Math.cos(time * .022) * W * .08 - px * .035, -H * .25 + Math.sin(time * .02) * H * .07 - py * .035, W * 1.5, H * 1.5);
+
+    ctx.fillStyle = '#fff';
+    for (const s of stars) {
+      ctx.globalAlpha = (0.3 + 0.5 * Math.abs(Math.sin(time * s.z + s.ph))) * s.z;
+      const sx = ((s.x - px * .03 * s.z) % W + W) % W;
+      ctx.fillRect(sx, s.y, s.z * 1.7, s.z * 1.7);
+    }
+
+    for (const p of plank) {
+      ctx.globalAlpha = 0.3 + 0.7 * Math.abs(Math.sin(time * p.tw + p.ph));
+      ctx.fillStyle = cols[p.c]; ctx.fillRect(p.x, p.y, p.s, p.s);
+    }
+
+    ctx.globalAlpha = 0.75; ctx.strokeStyle = 'rgb(160,240,255)'; ctx.lineWidth = 1.6 * k; ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (const a of fish) { ctx.moveTo(a.x - a.vx * 7, a.y - a.vy * 7); ctx.lineTo(a.x, a.y); }
+    ctx.stroke();
+
+    ctx.globalAlpha = 1;
+    for (const w of whales) drawWhale(w, time);
+
+    for (const r of rings) {
+      ctx.strokeStyle = `rgba(190,225,255,${r.life * .55})`; ctx.lineWidth = 2 + r.life * 3;
+      ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, 6.3); ctx.stroke();
+      ctx.strokeStyle = `rgba(120,160,255,${r.life * .25})`; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(r.x, r.y, r.r * .93, 0, 6.3); ctx.stroke();
+    }
+
+    const pg = ctx.createRadialGradient(ptr.x, ptr.y, 0, ptr.x, ptr.y, 46);
+    pg.addColorStop(0, 'rgba(255,255,255,.9)'); pg.addColorStop(.12, 'rgba(170,220,255,.45)'); pg.addColorStop(1, 'rgba(120,160,255,0)');
+    ctx.fillStyle = pg; ctx.fillRect(ptr.x - 46, ptr.y - 46, 92, 92);
+    ctx.globalAlpha = 1;
+  }
+  init();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
