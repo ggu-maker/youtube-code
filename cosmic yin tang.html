@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cosmic Yin Yang</title>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#04030a; }
+  canvas { display:block; touch-action:none; }
+  #hint { position:fixed; bottom:18px; width:100%; text-align:center; pointer-events:none;
+          color:#aab; font:13px/1.4 system-ui, sans-serif; letter-spacing:3px; }
+</style>
+</head>
+<body>
+<div id="hint">MOVE TO TILT &nbsp;•&nbsp; CLICK OR TAP FOR AN ENERGY BURST</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+// ---------- Scene ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x04030a);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 200);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.8, 0.5, 0.6);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+const uniforms = { uTime: { value: 0 }, uBurst: { value: 0 } };
+const world = new THREE.Group();
+scene.add(world);
+
+// ---------- Yin Yang disc (drawn by a shader) ----------
+const discMaterial = new THREE.ShaderMaterial({
+  uniforms,
+  side: THREE.DoubleSide,
+  vertexShader: `
+    varying vec2 vPos;
+    void main() {
+      vPos = position.xy / 2.0;            // radius becomes 1.0
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    uniform float uTime, uBurst;
+    varying vec2 vPos;
+    void main() {
+      vec2 p = vPos;
+      float r = length(p);
+      float top = length(p - vec2(0.0, 0.5));
+      float bottom = length(p + vec2(0.0, 0.5));
+
+      // signed shape: 1 = light side, 0 = dark side
+      float aa = fwidth(r) * 1.5;
+      float light = smoothstep(-aa, aa, p.x);
+      light = mix(light, 1.0, 1.0 - smoothstep(0.5 - aa, 0.5 + aa, top));
+      light = mix(light, 0.0, 1.0 - smoothstep(0.5 - aa, 0.5 + aa, bottom));
+      light = mix(light, 0.0, 1.0 - smoothstep(0.15 - aa, 0.15 + aa, top));
+      light = mix(light, 1.0, 1.0 - smoothstep(0.15 - aa, 0.15 + aa, bottom));
+
+      float wave = 0.5 + 0.5 * sin(r * 22.0 - uTime * 3.0);
+      vec3 yang = vec3(0.50, 0.48, 0.45) + wave * 0.07;
+      vec3 yin  = vec3(0.012, 0.008, 0.035) + wave * vec3(0.02, 0.01, 0.06);
+      vec3 col = mix(yin, yang, light);
+
+      // glowing rim that shifts from cyan to magenta
+      vec3 rim = mix(vec3(0.0, 0.8, 1.0), vec3(1.0, 0.15, 0.7),
+                     0.5 + 0.5 * sin(atan(p.y, p.x) + uTime * 1.5));
+      col = mix(col, rim * (1.5 + uBurst), smoothstep(0.93, 0.99, r));
+
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+const disc = new THREE.Mesh(new THREE.CircleGeometry(2, 160), discMaterial);
+world.add(disc);
+
+// ---------- Spiral energy particles ----------
+function makeSpiral(color, offset, count = 3500) {
+  const seeds = new Float32Array(count * 3);
+  for (let i = 0; i < count * 3; i++) seeds[i] = Math.random();
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(seeds, 3));
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      ...uniforms,
+      uColor: { value: new THREE.Color(color) },
+      uOffset: { value: offset },
+      uScale: { value: renderer.getPixelRatio() }
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      uniform float uTime, uBurst, uOffset, uScale;
+      varying float vAlpha;
+      void main() {
+        float life = fract(position.x + uTime * (0.05 + position.y * 0.05));
+        float radius = 2.15 + life * 4.0 + uBurst * position.z * 2.5;
+        float angle = uOffset + life * 4.5 - uTime * 0.6
+                    + (position.y - 0.5) * 1.1;
+        vec3 p = vec3(cos(angle) * radius, sin(angle) * radius,
+                      (position.z - 0.5) * (0.3 + life * 1.6));
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = (2.0 + position.z * 4.0 + uBurst * 3.0) * uScale * (8.0 / -mv.z);
+        vAlpha = sin(life * 3.14159);
+      }`,
+    fragmentShader: `
+      uniform vec3 uColor;
+      varying float vAlpha;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        if (d > 0.5) discard;
+        gl_FragColor = vec4(uColor, (1.0 - d * 2.0) * vAlpha);
+      }`
+  });
+
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  world.add(points);
+}
+makeSpiral(0x00d9ff, 0);
+makeSpiral(0xff2ea6, Math.PI);
+
+// ---------- Orbiting rings ----------
+const rings = [0x00d9ff, 0xff2ea6, 0xffc857].map((color, i) => {
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(2.45 + i * 0.28, 0.012, 8, 200),
+    new THREE.MeshBasicMaterial({ color })
+  );
+  world.add(ring);
+  return ring;
+});
+
+// ---------- Starfield ----------
+const starPos = new Float32Array(2500 * 3);
+for (let i = 0; i < starPos.length; i += 3) {
+  const v = new THREE.Vector3().randomDirection().multiplyScalar(30 + Math.random() * 50);
+  starPos.set([v.x, v.y, v.z], i);
+}
+const starGeo = new THREE.BufferGeometry();
+starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+const stars = new THREE.Points(starGeo,
+  new THREE.PointsMaterial({ color: 0x9999cc, size: 0.14 }));
+scene.add(stars);
+
+// ---------- Nebula sky ----------
+scene.add(new THREE.Mesh(
+  new THREE.SphereGeometry(90, 48, 48),
+  new THREE.ShaderMaterial({
+    uniforms,
+    side: THREE.BackSide,
+    depthWrite: false,
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec3 vDir;
+      float hash(vec3 p) { return fract(sin(dot(p, vec3(12.9, 78.2, 37.7))) * 43758.5); }
+      float noise(vec3 p) {
+        vec3 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x),
+                      mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y);
+        float b = mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x),
+                      mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y);
+        return mix(a, b, f.z);
+      }
+      float fbm(vec3 p) {
+        float v = 0.0, a = 0.5;
+        for (int i = 0; i < 5; i++) { v += a * noise(p); p *= 2.1; a *= 0.5; }
+        return v;
+      }
+      void main() {
+        vec3 p = vDir * 3.0;
+        float n = fbm(p + fbm(p + uTime * 0.04) * 1.5);
+        vec3 tint = mix(vec3(0.0, 0.12, 0.22), vec3(0.2, 0.0, 0.16),
+                        smoothstep(-0.5, 0.5, vDir.x));
+        gl_FragColor = vec4(vec3(0.002, 0.001, 0.008) + tint * pow(n, 3.0) * 1.6, 1.0);
+      }`
+  })
+));
+
+// ---------- Bagua: the eight trigrams ----------
+// each string reads from inner line to outer line, 1 = solid, 0 = broken
+const bagua = new THREE.Group();
+const gold = new THREE.MeshBasicMaterial({ color: 0xffb845 });
+['111','011','010','001','000','100','101','110'].forEach((code, i) => {
+  const trigram = new THREE.Group();
+  [...code].forEach((bit, line) => {
+    const pieces = bit === '1' ? [[0, 0.7]] : [[-0.2, 0.3], [0.2, 0.3]];
+    pieces.forEach(([x, width]) => {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(width, 0.09, 0.09), gold);
+      bar.position.set(x, line * 0.18, 0);
+      trigram.add(bar);
+    });
+  });
+  const a = -i * Math.PI / 4;
+  trigram.position.set(-Math.sin(a) * 3.35, Math.cos(a) * 3.35, 0);
+  trigram.rotation.z = a;
+  bagua.add(trigram);
+});
+world.add(bagua);
+
+// ---------- Twin comets with trails ----------
+const comets = [0x00d9ff, 0xff2ea6].map((color, i) => {
+  const material = new THREE.MeshBasicMaterial({
+    color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+  });
+  return Array.from({ length: 45 }, (_, k) => {
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.13 * (1 - k / 50), 10, 10), material);
+    dot.userData = { lag: k * 0.018, phase: i * Math.PI };
+    world.add(dot);
+    return dot;
+  });
+}).flat();
+
+// ---------- Shockwaves ----------
+const waves = [];
+function shockwave() {
+  [0x00d9ff, 0xff2ea6].forEach((color, i) => {
+    const mesh = new THREE.Mesh(
+      new THREE.RingGeometry(1.97, 2.03, 128),
+      new THREE.MeshBasicMaterial({ color, transparent: true, side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending, depthWrite: false })
+    );
+    world.add(mesh);
+    waves.push({ mesh, age: -i * 0.18 });
+  });
+}
+
+// ---------- Interaction ----------
+const mouse = new THREE.Vector2();
+addEventListener('pointermove', e => {
+  mouse.set(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1);
+});
+addEventListener('pointerdown', () => {
+  uniforms.uBurst.value = 1;
+  shockwave();
+});
+
+let baseZ = 11;
+function resize() {
+  camera.aspect = innerWidth / innerHeight;
+  // pull the camera back on narrow (phone) screens
+  baseZ = Math.max(11, 8.5 / camera.aspect);
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+}
+addEventListener('resize', resize);
+resize();
+
+// ---------- Animation loop ----------
+const clock = new THREE.Clock();
+let spin = 0;
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = uniforms.uTime.value += dt;
+  const burst = uniforms.uBurst.value *= Math.exp(-dt * 2);
+
+  spin -= dt * (0.7 + burst * 8);
+  disc.rotation.z = spin;
+  disc.scale.setScalar(1 + Math.sin(t * 2) * 0.025 + burst * 0.12);
+
+  rings.forEach((ring, i) => {
+    ring.rotation.x = t * (0.3 + i * 0.17) + i;
+    ring.rotation.y = t * (0.45 - i * 0.09) + i * 2;
+  });
+
+  world.rotation.x += (mouse.y * 0.45 - world.rotation.x) * 0.05;
+  world.rotation.y += (mouse.x * 0.55 - world.rotation.y) * 0.05;
+  stars.rotation.y = t * 0.015;
+  bloom.strength = 0.8 + burst * 1.2;
+
+  bagua.rotation.z = t * 0.15;
+  bagua.scale.setScalar(1 + burst * 0.25);
+
+  comets.forEach(dot => {
+    const { lag, phase } = dot.userData;
+    const a = (t - lag) * 1.6 + phase;
+    dot.position.set(Math.cos(a) * 2.75, Math.sin(a) * 2.75, Math.sin(a * 2 + phase) * 1.1);
+  });
+
+  for (let i = waves.length - 1; i >= 0; i--) {
+    const w = waves[i];
+    w.age += dt;
+    w.mesh.scale.setScalar(1 + Math.max(w.age, 0) * 3.5);
+    w.mesh.material.opacity = w.age < 0 ? 0 : Math.max(0, 1 - w.age / 1.4);
+    if (w.age > 1.4) {
+      world.remove(w.mesh);
+      w.mesh.geometry.dispose();
+      w.mesh.material.dispose();
+      waves.splice(i, 1);
+    }
+  }
+
+  // cinematic fly-in, then a gentle drift
+  const intro = Math.pow(1 - Math.min(t / 3, 1), 3);
+  camera.position.z = baseZ + intro * 22 + Math.sin(t * 0.4) * 0.4;
+  world.rotation.z = intro * 4;
+
+  composer.render();
+});
+</script>
+</body>
+</html>
