@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sparkling Rose Bouquet</title>
+<style>
+  body { margin:0; height:100vh; height:100dvh; background:#000;
+         display:flex; align-items:center; justify-content:center; }
+  canvas { width:min(100vw, 75vh); aspect-ratio:3/4; }
+</style>
+</head>
+<body>
+<canvas id="screen" width="1080" height="1440"></canvas>
+<script>
+const W = 180, H = 240, CELL = 6;   // size in dots, pixels per dot
+const SECONDS = 12;                 // one full turn
+const TILT = 0.38, TAU = Math.PI * 2;
+
+const P = [];                       // points: [x, y, z, red, green, blue]
+const rand = Math.random;
+const unit = v => { const l = Math.hypot(...v); return v.map(n => n / l); };
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+
+function add(x, y, z, r, g, b) {
+  const grain = 0.86 + 0.28 * rand();
+  P.push(x, y, z, Math.min(255, r*grain), Math.min(255, g*grain), Math.min(255, b*grain));
+}
+
+// Petal colours: dark in the folds, pale pink on the lips
+const STOPS = [0, .25, .65, .86, 1];
+const COLS = [[70,0,18], [135,6,36], [200,22,52], [232,62,86], [250,135,148]];
+function petalColour(v) {
+  let i = 0;
+  while (i < 3 && v > STOPS[i+1]) i++;
+  const t = (v - STOPS[i]) / (STOPS[i+1] - STOPS[i]);
+  return COLS[i].map((c, k) => c + (COLS[i+1][k] - c) * t);
+}
+
+function rose(centre, normal, radius) {
+  const twist = rand();
+  const side = unit(cross(normal, [.3, .2, .9]));
+  const up = cross(normal, side);
+  for (let n = 0; n < 6000; n++) {
+    const r = Math.sqrt(rand()), a = rand() * TAU, turn = a + twist * 6;
+    const wobble = .22 * Math.abs(Math.sin(1.5 * turn + r * 7));   // separate petals
+    const band = (((r**.8 * 3.1 - turn / TAU + wobble) % 1) + 1) % 1; // spiral
+    const edge = r * (1 + .07 * Math.abs(Math.sin(2.5 * a + twist * 6)));
+    const u = edge * Math.cos(a), v = edge * Math.sin(a);
+    const h = .55 * (1 - r*r) + .16 * band;
+    const p = centre.map((c, k) => c + radius * (u*side[k] + v*up[k] + h*normal[k]));
+    const col = petalColour(band).map(c => c * (.78 + .28 * r));
+    add(...p, ...col);
+  }
+}
+
+// White pleated wrapping paper (a fluted cone)
+function paper(n, yTop, yBot, rTop, rBot, curve, ruffle) {
+  for (let i = 0; i < n; i++) {
+    const t = rand(), a = rand() * TAU, pleat = Math.sin(a * 13 + t * 3);
+    const rad = (rTop + (rBot - rTop) * t**curve) * (1 + .07 * pleat);
+    const y = yTop + (yBot - yTop) * t + ruffle * Math.sin(a * 7) * (1 - t)**3;
+    let s = 150 + 65 * pleat + 35 * rand();
+    if (t < .035 || t > .975) s = 250;              // bright hems
+    add(rad * Math.cos(a), y, rad * Math.sin(a), s, s * .96, s * .95);
+  }
+}
+
+// Leaves fill the gaps between roses
+for (let i = 0; i < 10000; i++) {
+  const v = unit([rand()-.5, rand()-.5, rand()-.5]), k = .4 + rand();
+  add(v[0]*58, Math.abs(v[1])*36, v[2]*58, 22*k, 62*k, 34*k);
+}
+// 30 roses spread over a dome
+for (let i = 0; i < 30; i++) {
+  const y = 1 - .93 * (i + .3) / 30, ring = Math.sqrt(1 - y*y), a = i * 2.39996;
+  const d = [ring * Math.cos(a), y, ring * Math.sin(a)];
+  rose([d[0]*62, d[1]*40, d[2]*62], unit([d[0], d[1]/.7, d[2]]), 16.5);
+}
+paper(30000, 4, -68, 72, 11, .7, 5);      // main cone
+paper(8000, -68, -104, 11, 32, 1.2, 0);   // flared tail
+paper(1500, -65, -71, 14, 14, 1, 0);      // tie
+
+const STARS = Array.from({length: 420}, () => [rand()*W|0, rand()*H|0, rand()*TAU]);
+const GLINTS = [];
+while (GLINTS.length < 260) {
+  const i = (rand() * P.length / 6 | 0) * 6;
+  if (Math.min(P[i+3], P[i+4], P[i+5]) > 150) GLINTS.push(i);
+}
+
+const screen = document.getElementById("screen"), ctx = screen.getContext("2d");
+const small = document.createElement("canvas");
+small.width = W; small.height = H;
+const sctx = small.getContext("2d");
+const frame = sctx.createImageData(W, H), data = frame.data;
+const zbuf = new Float32Array(W * H);
+
+// Dark lines between the dots
+const grid = document.createElement("canvas");
+grid.width = grid.height = CELL;
+const gctx = grid.getContext("2d");
+gctx.fillStyle = "rgba(0,0,0,0.65)";
+gctx.fillRect(CELL-1, 0, 1, CELL);
+gctx.fillRect(0, CELL-1, CELL, 1);
+const gridPattern = ctx.createPattern(grid, "repeat");
+
+function dot(x, y, r, g, b) {
+  if (x < 0 || x >= W || y < 0 || y >= H) return;
+  const o = (y * W + x) * 4;
+  data[o] = Math.max(data[o], r);
+  data[o+1] = Math.max(data[o+1], g);
+  data[o+2] = Math.max(data[o+2], b);
+}
+
+function star(x, y, power, size) {
+  for (let d = -size; d <= size; d++) {
+    const v = 255 * power * (1 - Math.abs(d) / (size + 1));
+    dot(x + d, y, v, v, v);
+    dot(x, y + d, v, v, v);
+  }
+}
+
+// Rotate a point and project it on to the dot grid
+function project(i, c, s) {
+  const x = P[i]*c + P[i+2]*s, z = -P[i]*s + P[i+2]*c;
+  const y = P[i+1]*Math.cos(TILT) - z*Math.sin(TILT);
+  const depth = P[i+1]*Math.sin(TILT) + z*Math.cos(TILT);
+  const zoom = 1 + depth / 900;
+  return [Math.round(W/2 + x*zoom), Math.round(H*.43 - y*zoom), depth];
+}
+
+function draw(ms) {
+  const angle = (ms / 1000 / SECONDS) * TAU;
+  const c = Math.cos(angle), s = Math.sin(angle);
+
+  data.fill(0);
+  for (let i = 3; i < data.length; i += 4) data[i] = 255;
+  zbuf.fill(-1e9);
+
+  STARS.forEach(([x, y, phase], i) =>
+    star(x, y, (.5 + .5 * Math.sin(phase + angle * (2 + i % 4))) * .8, i % 23 ? 0 : 2));
+
+  const ct = Math.cos(TILT), st = Math.sin(TILT);
+  for (let i = 0; i < P.length; i += 6) {
+    const rx = P[i]*c + P[i+2]*s, rz = -P[i]*s + P[i+2]*c;
+    const depth = P[i+1]*st + rz*ct, zoom = 1 + depth / 900;
+    const x = (W/2 + rx*zoom + .5) | 0;
+    const y = (H*.43 - (P[i+1]*ct - rz*st)*zoom + .5) | 0;
+    const k = y * W + x;
+    if (x < 0 || x >= W || y < 0 || y >= H || depth < zbuf[k]) continue;
+    zbuf[k] = depth;                                   // nearest point wins
+    const light = Math.max(.45, Math.min(1.15, .8 + depth / 220));
+    data[k*4]   = P[i+3] * light;
+    data[k*4+1] = P[i+4] * light;
+    data[k*4+2] = P[i+5] * light;
+  }
+
+  GLINTS.forEach((i, k) => {                           // glitter on the paper
+    const glow = Math.sin(angle * (5 + k % 5) + k * 1.7);
+    const [x, y, depth] = project(i, c, s);
+    if (glow > .9 && depth > 0) star(x, y, (glow - .9) * 10, k % 9 ? 2 : 4);
+  });
+
+  sctx.putImageData(frame, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(small, 0, 0, W*CELL, H*CELL);
+  ctx.fillStyle = gridPattern;
+  ctx.fillRect(0, 0, W*CELL, H*CELL);
+
+  ctx.globalCompositeOperation = "lighter";            // soft glow
+  ctx.globalAlpha = .28;
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(small, 0, 0, W*CELL, H*CELL);
+
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+// ================= EXTRA EFFECTS =================
+const MESSAGE = "For You ❤";
+
+const petals = Array.from({length: 35}, () => ({
+  x: rand()*1080, y: rand()*1440, size: 8 + rand()*12,
+  speed: 40 + rand()*60, phase: rand()*TAU
+}));
+let hearts = [], last = 0, nextHeart = 0;
+let comet = { x: -999, y: 0, wait: 2 };
+
+function addHeart(x, y) {
+  hearts.push({ x, y, size: 20 + rand()*30, life: 1, drift: rand()*TAU });
+}
+
+// Tap or click for a burst of hearts
+screen.addEventListener("pointerdown", e => {
+  const box = screen.getBoundingClientRect();
+  const x = (e.clientX - box.left) * 1080 / box.width;
+  const y = (e.clientY - box.top) * 1440 / box.height;
+  for (let i = 0; i < 12; i++)
+    addHeart(x + (rand()-.5)*160, y + (rand()-.5)*160);
+});
+
+function effects(ms) {
+  const t = ms / 1000, dt = Math.min(.05, t - last);
+  last = t;
+  ctx.save();
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  // 1. Falling petals
+  petals.forEach(p => {
+    p.y += p.speed * dt;
+    if (p.y > 1460) { p.y = -20; p.x = rand()*1080; }
+    ctx.save();
+    ctx.translate(p.x + Math.sin(t + p.phase)*40, p.y);
+    ctx.rotate(t + p.phase);
+    ctx.fillStyle = "rgba(235,50,85,0.85)";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, p.size, p.size * (.3 + .3*Math.abs(Math.sin(t*2 + p.phase))), 0, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  // 2. Floating hearts
+  if (t > nextHeart) { addHeart(150 + rand()*780, 1250); nextHeart = t + .6; }
+  hearts = hearts.filter(h => h.life > 0);
+  hearts.forEach(h => {
+    h.y -= 120 * dt;
+    h.life -= .25 * dt;
+    ctx.globalAlpha = Math.max(0, h.life);
+    ctx.font = h.size + "px serif";
+    ctx.fillStyle = "#ff5c8a";
+    ctx.fillText("\u2665", h.x + Math.sin(t*2 + h.drift)*25, h.y);
+  });
+  ctx.globalAlpha = 1;
+
+  // 3. Shooting star
+  comet.wait -= dt;
+  if (comet.wait < 0) comet = { x: rand()*500, y: rand()*200, wait: 4 };
+  comet.x += 900 * dt;
+  comet.y += 350 * dt;
+  const tail = ctx.createLinearGradient(comet.x - 180, comet.y - 70, comet.x, comet.y);
+  tail.addColorStop(0, "rgba(255,255,255,0)");
+  tail.addColorStop(1, "white");
+  ctx.strokeStyle = tail;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(comet.x - 180, comet.y - 70);
+  ctx.lineTo(comet.x, comet.y);
+  ctx.stroke();
+
+  // 4. Glowing, beating message
+  ctx.translate(540, 1340);
+  const beat = 1 + .05 * Math.pow(Math.sin(t * 3), 8);
+  ctx.scale(beat, beat);
+  ctx.font = "italic bold 90px Georgia, serif";
+  ctx.shadowColor = "#ff2d6b";
+  ctx.shadowBlur = 35;
+  ctx.fillStyle = "#fff";
+  ctx.fillText(MESSAGE, 0, 0);
+  ctx.restore();
+
+  requestAnimationFrame(effects);
+}
+requestAnimationFrame(effects);
+</script>
+</body>
+</html>
