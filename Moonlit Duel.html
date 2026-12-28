@@ -1,0 +1,1312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Moonlit Duel</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { overflow: hidden; background: #05070f; color: #eee; font-family: Georgia, "Times New Roman", serif; }
+  canvas { display: block; }
+  .band { position: fixed; left: 0; right: 0; background: #000; z-index: 1; }
+  #top { top: 0; height: 62px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 18px; }
+  #bottom { bottom: 0; min-height: 66px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; padding: 8px; }
+  .life { flex: 1; max-width: 380px; letter-spacing: 5px; font-size: 14px; }
+  .life:last-child { text-align: right; }
+  .bar { height: 5px; margin-top: 6px; background: #222; }
+  .fill { height: 100%; width: 100%; transition: width .5s; background: linear-gradient(90deg, #7a0c14, #ff4650); }
+  .life:last-child .fill { margin-left: auto; background: linear-gradient(90deg, #47c8ff, #134a7a); }
+  button { font: inherit; font-size: 13px; letter-spacing: 1px; padding: 9px 10px; cursor: pointer;
+           background: transparent; color: #ddd; border: 1px solid #555; }
+  button:hover, button.on { border-color: #e8c272; color: #e8c272; }
+  #callout { position: fixed; top: 17%; width: 100%; text-align: center; font-size: clamp(16px, 3vw, 32px);
+             letter-spacing: 10px; text-shadow: 0 0 24px #000, 0 0 6px #e8c272; opacity: 0; transition: opacity .25s; pointer-events: none; }
+  #lines { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .12s;
+           background: repeating-conic-gradient(from 0deg, rgba(255,255,255,.5) 0deg .35deg, transparent .35deg 4.3deg);
+           -webkit-mask: radial-gradient(ellipse, transparent 40%, #000 78%);
+           mask: radial-gradient(ellipse, transparent 40%, #000 78%); }
+  #splash { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; transition: opacity .2s; }
+  #flash { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="callout"></div>
+<div id="flash"></div>
+<div id="lines"></div>
+<canvas id="splash"></canvas>
+<div class="band" id="top">
+  <div class="life">AKARI<div class="bar"><div class="fill" id="hp0"></div></div></div>
+  <div class="life">KUROGANE<div class="bar"><div class="fill" id="hp1"></div></div></div>
+</div>
+<div class="band" id="bottom">
+  <button data-move="0">1 · Crescent Cut</button>
+  <button data-move="1">2 · Heaven Splitter</button>
+  <button data-move="2">3 · Piercing Fang</button>
+  <button data-move="3">4 · Whirlwind</button>
+  <button data-move="4">5 · Falling Moon</button>
+  <button data-move="5">6 · Rising Dragon</button>
+  <button id="auto" class="on">Auto Duel</button>
+  <button id="bloodToggle" class="on">Blood: On</button>
+  <button id="sound">Sound: Off</button>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+
+<script type="module">
+import * as THREE from "three";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// ============================ Renderer ============================
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070b1a);
+scene.fog = new THREE.FogExp2(0x0b1126, 0.028);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(36, innerWidth / innerHeight, 0.1, 200);
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.6, 0.45, 0.88));
+composer.addPass(new OutputPass());
+
+// ============================ Lights ============================
+scene.add(new THREE.HemisphereLight(0x6b80c0, 0x1a1210, 0.9));
+const key = new THREE.DirectionalLight(0xdfe6ff, 3);
+key.position.set(2, 7, 6);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -6, right: 6, top: 6, bottom: -3 });
+key.shadow.bias = -0.0004;
+scene.add(key);
+for (const [color, x] of [[0xff5a2a, -4.5], [0x2a9dff, 4.5]]) {   // coloured rim lights
+  const rim = new THREE.PointLight(color, 22, 16);
+  rim.position.set(x, 3.2, -2.2);
+  scene.add(rim);
+}
+
+// ============================ Materials ============================
+const std = (color, roughness = 0.6, metalness = 0, extra = {}) =>
+  new THREE.MeshStandardMaterial({ color, roughness, metalness, envMapIntensity: 0.5, ...extra });
+const glow = (color, strength) => new THREE.MeshBasicMaterial({
+  color: new THREE.Color(color).multiplyScalar(strength), toneMapped: false });
+
+function mesh(parent, geo, mat, x = 0, y = 0, z = 0) {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  m.castShadow = true;
+  parent.add(m);
+  return m;
+}
+// a smooth shape made by rotating a profile of [radius, height] points
+const lathe = (points, segments = 24) =>
+  new THREE.LatheGeometry(points.map(([r, y]) => new THREE.Vector2(r, y)), segments);
+
+// ============================ Arena ============================
+const floor = mesh(scene, new THREE.CircleGeometry(40, 64), std(0x171b2a, 0.32, 0.45));
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+floor.castShadow = false;
+for (let r = 3.4; r < 14; r += 1.7) {
+  const line = mesh(scene, new THREE.RingGeometry(r, r + 0.025, 96), std(0x394060, 0.4, 0.6), 0, 0.004, 0);
+  line.rotation.x = -Math.PI / 2;
+}
+const moon = mesh(scene, new THREE.SphereGeometry(4.2, 48, 32), glow(0xcfd9ff, 1.15), 0, 9, -48);
+moon.material.fog = false;
+
+const gate = std(0x4a0d10, 0.6);                       // torii gate
+for (const x of [-4, 4]) mesh(scene, new THREE.CylinderGeometry(0.24, 0.3, 6, 16), gate, x, 3, -10);
+mesh(scene, new THREE.BoxGeometry(10.6, 0.38, 0.6), gate, 0, 5.9, -10);
+mesh(scene, new THREE.BoxGeometry(11.4, 0.2, 0.8), std(0x14080a), 0, 6.2, -10);
+mesh(scene, new THREE.BoxGeometry(8.6, 0.24, 0.4), gate, 0, 4.9, -10);
+
+for (const x of [-7, -5.4, 5.4, 7]) {                   // stone lanterns
+  const stone = std(0x2b2f3a, 0.9);
+  mesh(scene, lathe([[0.35, 0], [0.14, 0.15], [0.11, 1], [0.3, 1.1]], 8), stone, x, 0, -6);
+  mesh(scene, new THREE.BoxGeometry(0.34, 0.32, 0.34), glow(0xff9a3c, 2), x, 1.27, -6);
+  mesh(scene, new THREE.ConeGeometry(0.46, 0.3, 4), stone, x, 1.58, -6).rotation.y = Math.PI / 4;
+}
+for (let i = 0; i < 14; i++) {                          // distant mountains
+  mesh(scene, new THREE.ConeGeometry(rand(6, 10), rand(5, 11), 5), std(0x070914, 1),
+       -52 + i * 8, 2, -34 - rand(0, 6)).castShadow = false;
+}
+
+// ============================ Particles ============================
+function dustField(count, color, size, spread) {
+  const pos = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) pos.set([rand(-spread, spread), rand(0, 8), rand(-9, 5)], i * 3);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const pts = new THREE.Points(geo, new THREE.PointsMaterial({
+    color, size, transparent: true, opacity: 0.85, depthWrite: false }));
+  pts.frustumCulled = false;
+  scene.add(pts);
+  return pts;
+}
+const petals = dustField(350, 0xd9708f, 0.055, 10);
+const embers = dustField(90, 0xff8a30, 0.035, 8);
+function drift(field, speedY, t, dt) {
+  const p = field.geometry.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    let x = p.getX(i) + Math.sin(t + i) * dt * 0.3 - dt * 0.25;
+    let y = p.getY(i) + speedY * dt;
+    if (y < 0) y = 8;
+    if (y > 8) y = 0;
+    if (x < -10) x = 10;
+    p.setXY(i, x, y);
+  }
+  p.needsUpdate = true;
+}
+
+const sparks = [];
+const sparkGeo = new THREE.BoxGeometry(0.012, 0.012, 0.16);
+function burst(at, color, count, power) {
+  for (let i = 0; i < count; i++) {
+    const m = mesh(scene, sparkGeo, glow(color, rand(2, 5)), at.x, at.y, at.z);
+    const v = V().randomDirection().multiplyScalar(rand(0.3, 1) * power);
+    sparks.push({ m, v, life: rand(0.25, 0.7) });
+  }
+}
+const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true,
+  side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
+const shock = mesh(scene, new THREE.RingGeometry(0.9, 1, 64), ringMat);
+let shockLife = 0;
+
+// ============================ Sound (synthesised) ============================
+let audio = null, soundOn = false;
+function noise(duration, freq, q, volume, sweep = 1) {
+  if (!soundOn) return;
+  const buffer = audio.createBuffer(1, audio.sampleRate * duration, audio.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const src = audio.createBufferSource(), filter = audio.createBiquadFilter(), gain = audio.createGain();
+  src.buffer = buffer;
+  filter.type = "bandpass";
+  filter.Q.value = q;
+  filter.frequency.setValueAtTime(freq, audio.currentTime);
+  filter.frequency.exponentialRampToValueAtTime(freq * sweep, audio.currentTime + duration);
+  gain.gain.setValueAtTime(volume, audio.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + duration);
+  src.connect(filter).connect(gain).connect(audio.destination);
+  src.start();
+}
+function clang() {
+  if (!soundOn) return;
+  for (const f of [1250, 2090, 3170, 4400]) {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = f * rand(0.97, 1.03);
+    g.gain.setValueAtTime(0.09, audio.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.6);
+    o.connect(g).connect(audio.destination);
+    o.start();
+    o.stop(audio.currentTime + 0.6);
+  }
+}
+
+// ============================ Fighters ============================
+const UPPER = 0.33, FORE = 0.31, THIGH = 0.5, SHIN = 0.5;
+const DOWN = V(0, -1, 0);
+
+function limb(parent, length, r0, r1, mat) {
+  const g = new THREE.Group();
+  parent.add(g);
+  mesh(g, lathe([[0, 0.03], [r0 * 0.8, 0], [r0, -length * 0.25], [r1, -length], [0, -length - 0.02]], 16), mat);
+  return g;
+}
+
+function makeFighter(side, c) {
+  const root = new THREE.Group();
+  root.rotation.y = -side * Math.PI / 2;
+  scene.add(root);
+  const body = new THREE.Group();                      // whole-body spin
+  root.add(body);
+
+  const cloth = std(c.cloth, 0.85);
+  const armor = std(c.armor, 0.32, 0.65);
+  const trim = std(c.trim, 0.25, 1);
+  const skin = std(0x9a6248, 0.7);
+  const leather = std(0x120d0c, 0.55, 0.1);
+
+  // ---- torso ----
+  const torso = new THREE.Group();
+  torso.rotation.order = "YXZ";
+  body.add(torso);
+  mesh(torso, lathe([[0, -0.08], [0.17, -0.05], [0.14, 0.14], [0.17, 0.3], [0, 0.32]]), cloth).scale.z = 0.72;
+  mesh(torso, lathe([[0.15, 0.17], [0.185, 0.27], [0.23, 0.45], [0.2, 0.56], [0.08, 0.63], [0, 0.63]]), armor).scale.z = 0.66;
+  for (let i = 0; i < 4; i++) {                        // lacing on the chest
+    const band = mesh(torso, new THREE.TorusGeometry(0.166 + i * 0.019, 0.007, 6, 48), trim, 0, 0.21 + i * 0.075, 0);
+    band.rotation.x = Math.PI / 2;
+    band.scale.y = 0.67;
+  }
+  const belt = mesh(torso, new THREE.TorusGeometry(0.158, 0.034, 8, 40), leather, 0, 0.06, 0);
+  belt.rotation.x = Math.PI / 2;
+  belt.scale.y = 0.76;
+
+  // hanging hip plates
+  const skirt = [];
+  for (let i = 0; i < 6; i++) {
+    const angle = i / 6 * Math.PI * 2 + Math.PI / 6;
+    const holder = new THREE.Group();
+    holder.position.set(Math.sin(angle) * 0.16, 0.02, Math.cos(angle) * 0.13);
+    holder.rotation.order = "YXZ";
+    holder.rotation.y = angle;
+    torso.add(holder);
+    for (let j = 0; j < 3; j++) {
+      const plate = mesh(holder, new THREE.BoxGeometry(0.15 + j * 0.012, 0.1, 0.022), armor, 0, -0.06 - j * 0.092, j * 0.012);
+      mesh(plate, new THREE.BoxGeometry(0.152 + j * 0.012, 0.012, 0.026), trim, 0, -0.045, 0);
+    }
+    skirt.push({ holder, angle });
+  }
+
+  // ---- head: helmet, mask, glowing eyes ----
+  const head = new THREE.Group();
+  head.position.set(0, 0.76, 0);
+  torso.add(head);
+  mesh(head, new THREE.CylinderGeometry(0.052, 0.065, 0.14, 16), skin, 0, -0.1, 0);
+  mesh(head, new THREE.SphereGeometry(0.105, 32, 24), skin).scale.set(0.95, 1.1, 1);
+  const mask = mesh(head, new THREE.CylinderGeometry(0.108, 0.055, 0.105, 24, 1, true, -1.5, 3), armor, 0, -0.06, 0.008);
+  mask.material.side = THREE.DoubleSide;
+  for (const s of [-1, 1]) mesh(head, new THREE.BoxGeometry(0.036, 0.008, 0.008), glow(c.glow, 4), s * 0.038, 0.012, 0.101).rotation.z = s * 0.2;
+  mesh(head, new THREE.SphereGeometry(0.135, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.46), armor, 0, 0.03, -0.004);
+  mesh(head, lathe([[0.135, 0.06], [0.185, -0.015], [0.23, -0.085]], 32), armor, 0, -0.005, -0.008)
+    .geometry = new THREE.LatheGeometry([[0.135, 0.06], [0.185, -0.015], [0.23, -0.085]].map(p => new THREE.Vector2(...p)), 32, Math.PI * 0.36, Math.PI * 1.28);
+  for (const s of [-1, 1]) {                           // golden crest horns
+    const curve = new THREE.QuadraticBezierCurve3(V(s * 0.02, 0.1, 0.125), V(s * 0.14, 0.15, 0.14), V(s * 0.17, 0.33, 0.09));
+    mesh(head, new THREE.TubeGeometry(curve, 16, 0.011, 8), trim);
+  }
+  mesh(head, new THREE.CylinderGeometry(0.035, 0.035, 0.012, 24), trim, 0, 0.11, 0.132).rotation.x = Math.PI / 2;
+
+  // ---- limbs ----
+  const arms = [-1, 1].map(s => {
+    const upper = limb(body, UPPER, 0.075, 0.052, cloth);
+    const fore = limb(body, FORE, 0.058, 0.036, leather);
+    mesh(fore, lathe([[0.062, -0.07], [0.056, -0.2], [0.046, -0.27]], 16), armor);
+    const hand = mesh(body, new THREE.BoxGeometry(0.075, 0.085, 0.085), leather);
+    const pad = new THREE.Group();                     // layered shoulder guard
+    upper.add(pad);
+    for (let j = 0; j < 3; j++) {
+      const plate = mesh(pad, new THREE.CylinderGeometry(0.105 + j * 0.01, 0.115 + j * 0.01, 0.075, 20, 1, true, -1.35, 2.7),
+                         armor, 0, -0.02 - j * 0.062, 0);
+      mesh(plate, new THREE.TorusGeometry(0.115 + j * 0.01, 0.006, 6, 32, 2.7), trim, 0, -0.037, 0).rotation.set(Math.PI / 2, 0, Math.PI / 2 - 1.35);
+    }
+    pad.rotation.y = s * Math.PI / 2;
+    return { s, upper, fore, hand };
+  });
+  const legs = [-1, 1].map(s => {
+    const thigh = limb(body, THIGH, 0.115, 0.078, cloth);
+    const shin = limb(body, SHIN, 0.085, 0.048, leather);
+    mesh(shin, lathe([[0.092, -0.07], [0.083, -0.25], [0.062, -0.43]], 16), armor);
+    mesh(shin, new THREE.SphereGeometry(0.075, 16, 12), trim, 0, -0.015, 0.035).scale.set(1, 1.1, 0.7);
+    const foot = mesh(body, new THREE.BoxGeometry(0.12, 0.08, 0.27), leather);
+    return { s, thigh, shin, foot };
+  });
+
+  // ---- katana (blade points along +z) ----
+  const sword = new THREE.Group();
+  body.add(sword);
+  mesh(sword, new THREE.CylinderGeometry(0.019, 0.021, 0.31, 12), leather, 0, 0, -0.07).rotation.x = Math.PI / 2;
+  for (let z = -0.2; z < 0.06; z += 0.045) mesh(sword, new THREE.TorusGeometry(0.022, 0.004, 6, 16), trim, 0, 0, z);
+  mesh(sword, new THREE.CylinderGeometry(0.058, 0.058, 0.014, 24), trim, 0, 0, 0.095).rotation.x = Math.PI / 2;
+  function bladeGeo(height, thick, offset) {           // gently curved blade
+    const geo = new THREE.BoxGeometry(thick, height, 0.98, 1, 1, 24);
+    const p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const k = (p.getZ(i) + 0.49) / 0.98;
+      const taper = k > 0.86 ? 1 - (k - 0.86) / 0.14 * 0.92 : 1;
+      p.setY(i, p.getY(i) * taper + k * k * 0.075 + offset);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+  const bladeMat = std(0xdfe8ff, 0.12, 1, { envMapIntensity: 1.4 });
+  mesh(sword, bladeGeo(0.042, 0.01, 0), bladeMat, 0, 0, 0.59);
+  mesh(sword, bladeGeo(0.007, 0.012, -0.021), glow(c.glow, 3), 0, 0, 0.59);
+
+  // ---- flowing scarf (chain of points with simple physics) ----
+  const LINKS = 14;
+  const scarf = Array.from({ length: LINKS }, () => ({ p: V(side * 1.4, 1.4, 0), old: V(side * 1.4, 1.4, 0) }));
+  const ribbon = () => {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(LINKS * 6), 3));
+    const index = [];
+    for (let i = 0; i < LINKS - 1; i++) index.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+    geo.setIndex(index);
+    return geo;
+  };
+  const scarfMesh = mesh(scene, ribbon(), std(c.scarf, 0.8, 0, { side: THREE.DoubleSide }));
+  const trail = mesh(scene, ribbon(), new THREE.MeshBasicMaterial({ color: new THREE.Color(c.glow).multiplyScalar(1.1),
+    transparent: true, opacity: 0.75, vertexColors: true, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }));
+  const shade = new Float32Array(LINKS * 6);           // trail fades towards its tail
+  for (let i = 0; i < LINKS; i++) shade.fill((1 - i / LINKS) ** 2, i * 6, i * 6 + 6);
+  trail.geometry.setAttribute("color", new THREE.BufferAttribute(shade, 3));
+  trail.castShadow = false;
+  trail.frustumCulled = scarfMesh.frustumCulled = false;
+
+  return { side, c, bladeMat, root, body, torso, head, skirt, arms, legs, sword, scarf, scarfMesh, trail,
+           history: [], hp: 100, keys: null, time: 0, move: null, ko: 0 };
+}
+
+const fighters = [
+  makeFighter(-1, { cloth: 0x2a0b10, armor: 0x8e1220, trim: 0xe0a94a, scarf: 0xc4162a, glow: 0xff7a14, element: "sun", style: "SOLAR STYLE" }),
+  makeFighter(1, { cloth: 0x0d1220, armor: 0x222c40, trim: 0xaebbd0, scarf: 0x1565a8, glow: 0x169cff, element: "water", style: "TIDE STYLE" })
+];
+
+// two-bone inverse kinematics: place a hand or foot and solve the elbow or knee
+function solve(a, target, l1, l2, pole, upper, lower) {
+  const dir = target.clone().sub(a);
+  const d = THREE.MathUtils.clamp(dir.length(), Math.abs(l1 - l2) + 0.01, l1 + l2 - 0.001);
+  dir.normalize();
+  const cos = THREE.MathUtils.clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1);
+  const bend = pole.clone().addScaledVector(dir, -pole.dot(dir)).normalize();
+  const mid = a.clone().addScaledVector(dir, l1 * cos).addScaledVector(bend, l1 * Math.sqrt(1 - cos * cos));
+  const end = a.clone().addScaledVector(dir, d);
+  aim(upper, a, mid, pole);
+  aim(lower, mid, end, pole);
+  return end;
+}
+const basis = new THREE.Matrix4();
+function aim(bone, from, to, front) {
+  const y = from.clone().sub(to).normalize();
+  const z = front.clone().addScaledVector(y, -front.dot(y)).normalize();
+  const x = y.clone().cross(z);
+  bone.position.copy(from);
+  bone.quaternion.setFromRotationMatrix(basis.makeBasis(x, y, z));
+}
+
+// ============================ Poses and moves ============================
+// Character space: +z forward, +y up, -x sword-hand side.
+// grip = sword hand, dir = blade direction, fr / fl = right and left foot
+const GUARD = {
+  x: 0, y: 0, hip: 0.93, spin: 0, lean: 0.1, twist: -0.15,
+  grip: [-0.06, 1.08, 0.38], dir: [0.05, 0.5, 0.86], fr: [-0.17, 0, 0.3], fl: [0.19, 0, -0.3]
+};
+const P = changes => ({ ...GUARD, ...changes });
+const linear = k => k, smooth = k => k * k * (3 - 2 * k);
+const whip = k => 1 - (1 - k) ** 4, drop = k => k ** 3;
+const LUNGE = { x: 0.6, hip: 0.76, fr: [-0.17, 0, 0.72], fl: [0.19, 0, -0.45] };
+
+const MOVES = [
+  { name: "CRESCENT CUT", damage: 10, hit: 0.5, trail: [0.36, 0.64], keys: [
+    [0, GUARD],
+    [0.36, P({ twist: -0.8, grip: [-0.35, 1.55, 0.05], dir: [-0.7, 0.45, -0.55], hip: 0.88 }), smooth],
+    [0.47, P({ ...LUNGE, twist: 0, grip: [-0.1, 1.3, 0.58], dir: [-0.25, 0.1, 0.96] }), smooth],
+    [0.6, P({ ...LUNGE, twist: 0.75, lean: 0.35, grip: [0.22, 0.9, 0.38], dir: [0.8, -0.45, 0.3] }), whip],
+    [0.85, P({ ...LUNGE, twist: 0.8, lean: 0.35, grip: [0.24, 0.87, 0.34], dir: [0.8, -0.5, 0.15] }), smooth],
+    [1.3, GUARD, smooth]] },
+  { name: "HEAVEN SPLITTER", damage: 20, hit: 0.98, trail: [0.82, 1.08], heavy: true, keys: [
+    [0, GUARD],
+    [0.55, P({ hip: 0.86, lean: -0.2, twist: 0, grip: [-0.05, 1.82, 0.08], dir: [0, 0.3, -0.95] }), smooth],
+    [0.82, P({ hip: 0.82, lean: -0.3, twist: 0, grip: [-0.05, 1.85, 0.03], dir: [0, 0.05, -1] }), smooth],
+    [0.93, P({ ...LUNGE, lean: 0.15, twist: 0, grip: [-0.05, 1.55, 0.5], dir: [0, 0.75, 0.65] }), drop],
+    [1.05, P({ ...LUNGE, hip: 0.66, lean: 0.55, twist: 0, grip: [-0.05, 0.82, 0.62], dir: [0, -0.4, 0.9] }), whip],
+    [1.45, P({ ...LUNGE, hip: 0.66, lean: 0.55, twist: 0, grip: [-0.05, 0.8, 0.6], dir: [0, -0.45, 0.89] }), linear],
+    [1.95, GUARD, smooth]] },
+  { name: "PIERCING FANG", damage: 13, hit: 0.56, trail: [0.45, 0.62], keys: [
+    [0, GUARD],
+    [0.42, P({ x: -0.15, hip: 0.8, twist: -0.9, grip: [-0.3, 1.35, -0.05], dir: [0.12, 0.02, 1] }), smooth],
+    [0.56, P({ x: 0.85, hip: 0.72, lean: 0.3, twist: 0.45, grip: [-0.05, 1.32, 0.78], dir: [0, 0.02, 1], fr: [-0.15, 0, 0.82], fl: [0.19, 0, -0.55] }), whip],
+    [0.9, P({ x: 0.85, hip: 0.72, lean: 0.3, twist: 0.45, grip: [-0.05, 1.32, 0.76], dir: [0, 0, 1], fr: [-0.15, 0, 0.82], fl: [0.19, 0, -0.55] }), linear],
+    [1.4, GUARD, smooth]] },
+  { name: "WHIRLWIND", damage: 15, hit: 0.84, trail: [0.42, 1.0], keys: [
+    [0, GUARD],
+    [0.38, P({ hip: 0.75, twist: -0.8, grip: [-0.4, 1.15, 0.12], dir: [-1, 0.05, -0.3] }), smooth],
+    [0.95, P({ x: 0.55, hip: 0.82, spin: Math.PI * 4, twist: 0.2, grip: [-0.35, 1.25, 0.45], dir: [-0.65, 0, 0.75], fr: [-0.25, 0.08, 0.35], fl: [0.25, 0, -0.25] }), smooth],
+    [1.2, P({ x: 0.6, hip: 0.74, spin: Math.PI * 4, twist: 0.6, grip: [0.2, 1.05, 0.4], dir: [0.85, -0.2, 0.4] }), whip],
+    [1.7, P({ spin: Math.PI * 4 }), smooth]] },
+  { name: "FALLING MOON", damage: 19, hit: 1.04, trail: [0.82, 1.14], heavy: true, keys: [
+    [0, GUARD],
+    [0.3, P({ hip: 0.6, lean: 0.4, grip: [-0.25, 0.85, 0.15], dir: [-0.3, -0.35, -0.9] }), smooth],
+    [0.7, P({ x: 0.3, y: 1.25, hip: 0.95, lean: -0.3, twist: 0, grip: [-0.05, 1.82, 0.05], dir: [0, 0.2, -1], fr: [-0.17, 0.5, 0.25], fl: [0.19, 0.3, -0.15] }), whip],
+    [0.86, P({ x: 0.5, y: 1.3, lean: -0.3, twist: 0, grip: [-0.05, 1.84, 0.05], dir: [0, 0.1, -1], fr: [-0.17, 0.55, 0.25], fl: [0.19, 0.35, -0.2] }), linear],
+    [0.99, P({ x: 0.7, y: 0.55, lean: 0.15, twist: 0, grip: [-0.05, 1.55, 0.5], dir: [0, 0.7, 0.7], fr: [-0.17, 0.2, 0.45], fl: [0.19, 0.15, -0.35] }), linear],
+    [1.1, P({ ...LUNGE, hip: 0.56, lean: 0.6, twist: 0, grip: [-0.05, 0.62, 0.6], dir: [0, -0.3, 0.95] }), whip],
+    [1.55, P({ ...LUNGE, hip: 0.56, lean: 0.6, twist: 0, grip: [-0.05, 0.62, 0.58], dir: [0, -0.34, 0.94] }), linear],
+    [2.05, GUARD, smooth]] },
+  { name: "RISING DRAGON", damage: 15, hit: 0.66, trail: [0.5, 0.82], launch: true, keys: [
+    [0, GUARD],
+    [0.45, P({ x: 0.1, hip: 0.62, lean: 0.5, twist: -0.8, grip: [-0.32, 0.72, 0.05], dir: [-0.5, -0.5, -0.7] }), smooth],
+    [0.63, P({ ...LUNGE, hip: 0.82, twist: 0, grip: [-0.12, 1.1, 0.58], dir: [-0.15, -0.1, 0.98] }), smooth],
+    [0.76, P({ x: 0.7, y: 0.45, hip: 0.97, lean: -0.25, twist: 0.55, grip: [0.06, 1.8, 0.25], dir: [0.2, 0.9, -0.35], fr: [-0.17, 0.35, 0.35], fl: [0.19, 0.05, -0.3] }), whip],
+    [1.1, P({ x: 0.7, y: 0.1, lean: -0.15, twist: 0.55, grip: [0.08, 1.78, 0.2], dir: [0.2, 0.85, -0.48] }), smooth],
+    [1.65, GUARD, smooth]] }
+];
+const BLOCK = [
+  [0, GUARD],
+  [0.18, P({ x: -0.05, hip: 0.82, twist: 0.1, grip: [-0.2, 1.48, 0.42], dir: [0.85, 0.45, 0.25] }), whip],
+  [0.5, P({ x: -0.45, hip: 0.76, lean: -0.15, grip: [-0.18, 1.4, 0.3], dir: [0.8, 0.55, 0.15], fl: [0.19, 0, -0.6] }), whip],
+  [1.0, GUARD, smooth]];
+const HURT = [
+  [0, GUARD],
+  [0.14, P({ x: -0.55, hip: 0.85, lean: -0.5, twist: 0.7, grip: [-0.55, 0.95, 0.05], dir: [-0.6, -0.4, 0.3], fr: [-0.17, 0.12, 0.15] }), whip],
+  [0.55, P({ x: -0.75, hip: 0.66, lean: 0.35, twist: 0.3, grip: [-0.3, 0.7, 0.3], dir: [0, -0.6, 0.8], fl: [0.19, 0, -0.65] }), smooth],
+  [1.25, GUARD, smooth]];
+const LAUNCH = [
+  [0, GUARD],
+  [0.35, P({ x: -0.6, y: 1.0, hip: 0.95, lean: -0.8, grip: [-0.5, 1.4, -0.1], dir: [-0.5, 0.5, -0.7], fr: [-0.17, 0.5, 0.5], fl: [0.19, 0.3, 0.1] }), whip],
+  [0.68, P({ x: -0.8, hip: 0.55, lean: 0.4, grip: [-0.3, 0.55, 0.3], dir: [0, -0.5, 0.85] }), drop],
+  [1.5, GUARD, smooth]];
+const KNEEL = [
+  [0, GUARD],
+  [0.6, P({ x: -0.6, hip: 0.56, lean: 0.55, twist: 0, grip: [-0.22, 0.72, 0.42], dir: [0.05, -0.95, 0.3], fr: [-0.17, 0, 0.3], fl: [0.19, 0, -0.55] }), smooth],
+  [9, P({ x: -0.6, hip: 0.54, lean: 0.65, twist: 0, grip: [-0.22, 0.7, 0.42], dir: [0.05, -0.95, 0.3], fr: [-0.17, 0, 0.3], fl: [0.19, 0, -0.55] }), smooth]];
+
+function sample(keys, time) {
+  let i = 1;
+  while (i < keys.length - 1 && time > keys[i][0]) i++;
+  const [t0, a] = keys[i - 1], [t1, b, ease] = keys[i];
+  const k = ease(THREE.MathUtils.clamp((time - t0) / (t1 - t0), 0, 1));
+  const out = {};
+  for (const n in a) out[n] = Array.isArray(a[n])
+    ? a[n].map((v, j) => v + (b[n][j] - v) * k)
+    : a[n] + (b[n] - a[n]) * k;
+  return out;
+}
+
+const GAP = 1.4;                                       // half the distance between fighters
+function applyPose(f, p, t) {
+  const breathe = Math.sin(t * 2.4 + f.side) * 0.012;
+  f.root.position.x = f.side * GAP - f.side * p.x;
+  f.body.position.y = p.y;
+  f.body.rotation.y = p.spin;
+  f.torso.position.set(0, p.hip + breathe, 0);
+  f.torso.rotation.set(p.lean, p.twist, 0);
+  f.head.rotation.set(-p.lean * 0.7, -p.twist * 0.8, 0);
+  f.torso.updateMatrix();
+
+  const dir = V(...p.dir).normalize();
+  const grip = V(...p.grip);
+  grip.y += breathe;
+  let hilt;
+  for (const arm of f.arms) {
+    const shoulder = V(arm.s * 0.235, 0.52, 0).applyMatrix4(f.torso.matrix);
+    const target = arm.s < 0 ? grip : hilt.clone().addScaledVector(dir, -0.17);
+    const pole = V(arm.s * 0.8, -0.6, -0.35).applyQuaternion(f.torso.quaternion);
+    const end = solve(shoulder, target, UPPER, FORE, pole, arm.upper, arm.fore);
+    if (arm.s < 0) hilt = end;                         // second hand follows the sword
+    arm.hand.position.copy(end);
+    arm.hand.quaternion.copy(arm.fore.quaternion);
+  }
+  f.sword.position.copy(hilt);
+  f.sword.quaternion.setFromUnitVectors(V(0, 0, 1), dir);
+
+  for (const leg of f.legs) {
+    const hip = V(leg.s * 0.11, -0.02, 0).applyMatrix4(f.torso.matrix);
+    const foot = V(...(leg.s < 0 ? p.fr : p.fl));
+    foot.y += 0.08;
+    const end = solve(hip, foot, THIGH, SHIN, V(leg.s * 0.25, 0, 1), leg.thigh, leg.shin);
+    leg.foot.position.set(end.x, end.y - 0.04, end.z + 0.06);
+    leg.foot.rotation.y = leg.s * 0.25;
+  }
+  // hip plates swing out as the legs open
+  const spread = Math.abs(p.fr[2] - p.fl[2]);
+  const whirl = p.spin > 0.1 && p.spin < Math.PI * 4 - 0.1 ? 0.7 : 0;
+  for (const s of f.skirt) s.holder.rotation.x = -0.12 - spread * 0.3 - whirl + Math.sin(t * 3 + s.angle) * 0.02;
+}
+
+function updateScarf(f, t, dt) {
+  const anchor = V(0, 0.64, -0.09).applyMatrix4(f.torso.matrixWorld);
+  f.scarf[0].p.copy(anchor);
+  if (dt > 0) {
+    for (let i = 1; i < f.scarf.length; i++) {
+      const n = f.scarf[i];
+      const v = n.p.clone().sub(n.old).multiplyScalar(0.9);
+      n.old.copy(n.p);
+      n.p.add(v);
+      n.p.x += f.side * (3.5 + Math.sin(t * 5 + i) * 2) * dt * dt;   // wind
+      n.p.y += (-3 + Math.sin(t * 7 - i * 0.7) * 2.5) * dt * dt;
+      n.p.z += Math.sin(t * 4 - i * 0.5) * 2 * dt * dt - 1.5 * dt * dt;
+    }
+    for (let k = 0; k < 4; k++) for (let i = 1; i < f.scarf.length; i++) {
+      const a = f.scarf[i - 1].p, b = f.scarf[i].p;
+      const d = b.clone().sub(a).setLength(0.075);
+      b.copy(a).add(d);
+      if (b.y < 0.03) b.y = 0.03;
+    }
+  }
+  const pos = f.scarfMesh.geometry.attributes.position;
+  f.scarf.forEach((n, i) => {
+    const w = 0.065 * (1 - i / f.scarf.length * 0.6);
+    pos.setXYZ(i * 2, n.p.x, n.p.y + w, n.p.z);
+    pos.setXYZ(i * 2 + 1, n.p.x, n.p.y - w, n.p.z);
+  });
+  pos.needsUpdate = true;
+  f.scarfMesh.geometry.computeVertexNormals();
+}
+
+function updateTrail(f, dt) {
+  const active = f.move && f.keys === f.move.keys && f.time >= f.move.trail[0] && f.time <= f.move.trail[1];
+  if (dt > 0) {
+    if (active) {
+      f.history.unshift([f.sword.localToWorld(V(0, 0.01, 0.35)), f.sword.localToWorld(V(0, 0.075, 1.08))]);
+      if (f.history.length > 14) f.history.pop();
+    } else { f.history.pop(); f.history.pop(); }
+  }
+  f.trail.visible = f.history.length > 1;
+  if (!f.trail.visible) return;
+  const pos = f.trail.geometry.attributes.position;
+  for (let i = 0; i < 14; i++) {
+    const [a, b] = f.history[Math.min(i, f.history.length - 1)];
+    pos.setXYZ(i * 2, a.x, a.y, a.z);
+    pos.setXYZ(i * 2 + 1, b.x, b.y, b.z);
+  }
+  pos.needsUpdate = true;
+}
+
+// ============================ Signature effects ============================
+const fx = [];                                          // short-lived effects
+// k runs from 0 to 1 over the effect's life
+function addFx(object, life, update, delay = 0) {
+  object.visible = false;
+  scene.add(object);
+  fx.push({ object, life, update, age: -delay });
+}
+function updateFx(dt) {
+  for (let i = fx.length - 1; i >= 0; i--) {
+    const e = fx[i];
+    e.age += dt;
+    if (e.age < 0) continue;
+    const k = Math.min(1, e.age / e.life);
+    e.object.visible = true;
+    e.update(k, e.object, dt);
+    if (k >= 1) {
+      scene.remove(e.object);
+      e.object.traverse(o => {
+        if (!o.userData.shared) o.geometry?.dispose();
+        o.material?.dispose();
+      });
+      fx.splice(i, 1);
+    }
+  }
+}
+const light3 = (color, boost = 1.6, opacity = 1) => new THREE.MeshBasicMaterial({
+  color: new THREE.Color(color).multiplyScalar(boost * 0.7), transparent: true, opacity,
+  blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+const fxMesh = (geo, color, boost, opacity) => new THREE.Mesh(geo, light3(color, boost, opacity));
+
+// a tapered crescent blade of light
+function crescentGeo(radius, width, arc) {
+  const pts = [], idx = [], N = 40;
+  for (let i = 0; i <= N; i++) {
+    const u = i / N, a = (u - 0.5) * arc, w = width * Math.sin(u * Math.PI);
+    pts.push(Math.cos(a) * radius, Math.sin(a) * radius, 0,
+             Math.cos(a) * (radius - w), Math.sin(a) * (radius - w), 0);
+    if (i < N) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+  geo.setIndex(idx);
+  return geo;
+}
+
+// flying sword wave from attacker towards defender
+function slashWave(f, tilt, size = 1, delay = 0) {
+  const dir = -f.side;
+  const g = new THREE.Group();
+  const outer = fxMesh(crescentGeo(0.85, 0.34, 2.5), f.c.glow, 1.8);
+  const core = fxMesh(crescentGeo(0.84, 0.11, 2.3), 0xffffff, 1.6);
+  g.add(outer, core);
+  if (dir < 0) g.rotation.y = Math.PI;
+  g.rotation.z = tilt;
+  const start = f.root.position.x + dir * 0.2;
+  addFx(g, 0.42, k => {
+    g.position.set(start + dir * k * 3.2, 1.2, 0.2);
+    g.scale.setScalar(size * (0.45 + k * 0.85));
+    outer.material.opacity = 1 - k * k;
+    core.material.opacity = 1 - k;
+  }, delay);
+}
+
+function groundRing(x, color, radius, life = 0.7, delay = 0) {
+  const ring = fxMesh(new THREE.RingGeometry(0.82, 1, 72), color, 2);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(x, 0.03, 0);
+  addFx(ring, life, k => {
+    ring.scale.setScalar(0.1 + (1 - (1 - k) ** 3) * radius);
+    ring.material.opacity = 1 - k;
+  }, delay);
+}
+
+// a jagged bolt between two points
+function lightning(from, to, color, life = 0.22, delay = 0) {
+  const g = new THREE.Group();
+  let prev = from.clone();
+  for (let i = 1; i <= 9; i++) {
+    const next = from.clone().lerp(to, i / 9);
+    if (i < 9) next.add(V(rand(-0.22, 0.22), rand(-0.1, 0.1), rand(-0.22, 0.22)));
+    const d = next.clone().sub(prev);
+    const seg = fxMesh(new THREE.CylinderGeometry(0.014, 0.014, d.length(), 5), color, 4);
+    seg.position.copy(prev).addScaledVector(d, 0.5);
+    seg.quaternion.setFromUnitVectors(V(0, 1, 0), d.normalize());
+    g.add(seg);
+    prev = next;
+  }
+  addFx(g, life, k => g.children.forEach(c => c.material.opacity = (1 - k) * rand(0.4, 1)), delay);
+}
+
+function cracks(x, color) {
+  const g = new THREE.Group();
+  for (let i = 0; i < 11; i++) {
+    let a = i / 11 * Math.PI * 2 + rand(-0.2, 0.2), px = 0, pz = 0;
+    for (let j = 0; j < 4; j++) {
+      const len = rand(0.25, 0.55), turn = a + rand(-0.5, 0.5);
+      const seg = fxMesh(new THREE.PlaneGeometry(len, 0.07 - j * 0.015), color, 2.5);
+      seg.rotation.set(-Math.PI / 2, 0, -turn);
+      seg.position.set(px + Math.cos(turn) * len / 2, 0, pz + Math.sin(turn) * len / 2);
+      px += Math.cos(turn) * len;
+      pz += Math.sin(turn) * len;
+      g.add(seg);
+    }
+  }
+  g.position.set(x, 0.02, 0);
+  addFx(g, 1.8, k => g.children.forEach(c => c.material.opacity = 1 - k ** 3));
+}
+
+function rocks(x, count) {
+  for (let i = 0; i < count; i++) {
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(rand(0.03, 0.11)), std(0x3a3f52, 0.9));
+    const v = V(rand(-2.5, 2.5), rand(2, 5.5), rand(-2, 2));
+    rock.position.set(x, 0.05, 0);
+    addFx(rock, 1.2, (k, o, dt) => {
+      v.y -= 11 * dt;
+      o.position.addScaledVector(v, dt);
+      o.position.y = Math.max(0.03, o.position.y);
+      o.rotation.x += dt * 7;
+      o.scale.setScalar(1 - k ** 4);
+    });
+  }
+}
+
+function pillar(x, color) {
+  const beam = fxMesh(new THREE.CylinderGeometry(0.45, 0.6, 9, 32, 1, true), color, 1.5);
+  beam.position.set(x, 4.5, 0);
+  addFx(beam, 0.55, k => {
+    beam.scale.set(1 - k * 0.85, 1, 1 - k * 0.85);
+    beam.material.opacity = (1 - k) * 0.8;
+  });
+}
+
+// spinning arcs stacked into a tornado
+function tornado(f) {
+  const g = new THREE.Group();
+  for (let i = 0; i < 9; i++) {
+    const arc = fxMesh(new THREE.TorusGeometry(0.55 + i * 0.09, 0.018, 6, 48, Math.PI * 1.3),
+                       i % 3 ? f.c.glow : 0xffffff, 2);
+    arc.rotation.set(Math.PI / 2 + rand(-0.15, 0.15), 0, rand(0, 6.3));
+    arc.position.y = 0.15 + i * 0.22;
+    g.add(arc);
+  }
+  addFx(g, 0.75, (k, o, dt) => {
+    g.position.x = f.root.position.x;
+    g.children.forEach((c, i) => {
+      c.rotation.z += dt * (14 + i);
+      c.material.opacity = Math.sin(k * Math.PI) * 0.85;
+    });
+  });
+}
+
+// lance of light for the thrust
+function lance(f) {
+  const dir = -f.side, start = f.root.position.x + dir * 0.7;
+  const beam = fxMesh(new THREE.ConeGeometry(0.17, 3, 24, 1, true), f.c.glow, 2.5);
+  beam.rotation.z = -dir * Math.PI / 2;
+  addFx(beam, 0.38, k => {
+    beam.position.set(start + dir * (0.6 + k * 1.3), 1.34, 0.05);
+    beam.scale.set(1 - k, 0.5 + k, 1 - k);
+    beam.material.opacity = 1 - k;
+  });
+  for (let i = 0; i < 4; i++) {
+    const ring = fxMesh(new THREE.TorusGeometry(0.22, 0.012, 6, 40), 0xffffff, 2);
+    ring.rotation.y = Math.PI / 2;
+    ring.position.set(start + dir * i * 0.45, 1.34, 0.05);
+    addFx(ring, 0.35, k => {
+      ring.scale.setScalar(0.3 + k * (1.8 - i * 0.2));
+      ring.material.opacity = 1 - k;
+    }, i * 0.04);
+  }
+}
+
+// a serpent of light spiralling upwards
+function dragon(f, x) {
+  for (let strand = 0; strand < 2; strand++) {
+    const pts = [];
+    for (let i = 0; i <= 60; i++) {
+      const u = i / 60, a = u * Math.PI * 5 + strand * Math.PI, r = 0.25 + u * 0.55;
+      pts.push(V(x + Math.cos(a) * r, u * 4.2, Math.sin(a) * r));
+    }
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const tube = fxMesh(new THREE.TubeGeometry(curve, 160, 0.055, 8), strand ? 0xffd070 : f.c.glow, 2.2);
+    const head = fxMesh(new THREE.SphereGeometry(0.13, 16, 12), 0xffffff, 2);
+    head.userData.shared = false;
+    tube.add(head);
+    const total = tube.geometry.index.count;
+    addFx(tube, 0.9, k => {
+      const front = Math.min(1, k * 1.7), tail = Math.max(0, k * 1.7 - 0.55);
+      const a = Math.floor(total * tail / 48) * 48, b = Math.floor(total * front / 48) * 48;
+      tube.geometry.setDrawRange(a, Math.max(0, b - a));
+      head.position.copy(curve.getPointAt(front));
+      tube.material.opacity = head.material.opacity = 1 - k ** 3;
+    });
+  }
+}
+
+function shockDome(x, color) {
+  const dome = fxMesh(new THREE.SphereGeometry(1, 40, 16, 0, Math.PI * 2, 0, Math.PI / 2), color, 1.4);
+  dome.position.x = x;
+  addFx(dome, 0.6, k => {
+    dome.scale.setScalar(0.2 + (1 - (1 - k) ** 3) * 2.4);
+    dome.material.opacity = (1 - k) * 0.4;
+  });
+}
+
+// energy drawn into the blade while winding up
+function charge(f, duration) {
+  for (let i = 0; i < 40; i++) {
+    const mote = fxMesh(new THREE.SphereGeometry(0.018, 6, 4), f.c.glow, 4);
+    const offset = V().randomDirection().multiplyScalar(rand(0.6, 1.3));
+    const life = duration * 0.6;
+    addFx(mote, life, k => {
+      f.sword.localToWorld(mote.position.set(0, 0.03, 0.6)).addScaledVector(offset, 1 - k * k);
+      mote.material.opacity = k;
+    }, rand(0, duration - life));
+  }
+}
+
+// see-through copy of the fighter left behind during a fast strike
+function afterimage(f) {
+  const ghost = new THREE.Group();
+  ghost.position.copy(f.root.position);
+  ghost.rotation.copy(f.root.rotation);
+  const body = f.body.clone(true);
+  const material = light3(f.c.glow, 0.7, 0.14);
+  body.traverse(o => {
+    if (o.isMesh) {
+      o.material = material;
+      o.castShadow = false;
+      o.userData.shared = true;                       // geometry belongs to the fighter
+    }
+  });
+  ghost.add(body);
+  addFx(ghost, 0.3, k => material.opacity = 0.14 * (1 - k));
+}
+
+// Effects when the blade starts to swing
+function castEffects(attacker, move) {
+  const delay = Math.max(0, move.hit - move.trail[0] - 0.08);
+  switch (move.name) {
+    case "CRESCENT CUT":    slashWave(attacker, -0.55, 1, delay); break;
+    case "HEAVEN SPLITTER": slashWave(attacker, Math.PI / 12, 1.4, delay); break;
+    case "PIERCING FANG":   lance(attacker); break;
+    case "WHIRLWIND":       tornado(attacker);
+                            slashWave(attacker, 0, 1.2, delay); break;
+    case "FALLING MOON":    slashWave(attacker, -0.25, 1.5, delay); break;
+    case "RISING DRAGON":   slashWave(attacker, 1.3, 1.1, delay); break;
+  }
+}
+
+// Effects when the blow lands
+function impactEffects(attacker, defender, move, at) {
+  const x = defender.root.position.x, color = attacker.c.glow;
+  // crossed flashes of light
+  for (const angle of [0.7, -0.6]) {
+    const cut = fxMesh(new THREE.PlaneGeometry(3, 0.05), 0xffffff, 2.5);
+    cut.position.copy(at);
+    cut.rotation.z = angle + rand(-0.2, 0.2);
+    addFx(cut, 0.25, k => {
+      cut.scale.set(0.3 + k, 1 - k, 1);
+      cut.material.opacity = 1 - k;
+    });
+  }
+  groundRing(x, color, move.heavy ? 3 : 1.6);
+  if (move.name === "HEAVEN SPLITTER") {
+    pillar(x, color);
+    cracks(x, color);
+    rocks(x, 24);
+    for (let i = 0; i < 4; i++) lightning(V(x + rand(-1.5, 1.5), 6, rand(-1, 1)), V(x, 0.1, 0), 0xbfd8ff, 0.3, i * 0.07);
+  }
+  if (move.name === "FALLING MOON") {
+    shockDome(x, color);
+    cracks(x, color);
+    rocks(x, 34);
+    groundRing(x, 0xffffff, 4.5, 0.9, 0.12);
+    for (let i = 0; i < 6; i++) lightning(at, at.clone().add(V().randomDirection().multiplyScalar(2)), color, 0.3, i * 0.04);
+  }
+  if (move.name === "RISING DRAGON") dragon(attacker, x);
+  if (move.name === "WHIRLWIND") for (let i = 1; i < 3; i++) groundRing(x, 0xffffff, 1.5 + i, 0.6, i * 0.1);
+  if (move.name === "PIERCING FANG") burst(at.clone().add(V(defender.side * 0.4, 0, 0)), 0xffffff, 40, 8);
+  if (move.heavy) $("lines").style.opacity = 0.8;
+}
+
+const $ = id => document.getElementById(id);
+
+// ============================ Blood ============================
+let bloodOn = true;
+const drops = [], stains = [];
+const dropGeo = new THREE.SphereGeometry(0.022, 8, 6);
+const bloodMat = std(0x8a0008, 0.18, 0.2, { emissive: 0x2a0000 });
+const stainMat = std(0x5c0006, 0.12, 0.3, { emissive: 0x160000, transparent: true,
+  opacity: 0.92, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+
+// irregular flat splat shapes, reused for every stain
+const splatGeos = Array.from({ length: 6 }, () => {
+  const shape = new THREE.Shape();
+  for (let i = 0; i <= 22; i++) {
+    const a = i / 22 * Math.PI * 2, r = i % 2 ? rand(0.55, 0.8) : rand(0.8, 1.35);
+    const x = Math.cos(a) * r, y = Math.sin(a) * r;
+    i ? shape.lineTo(x, y) : shape.moveTo(x, y);
+  }
+  return new THREE.ShapeGeometry(shape);
+});
+
+function addStain(x, z, size) {
+  const m = new THREE.Mesh(splatGeos[Math.floor(Math.random() * splatGeos.length)], stainMat);
+  m.rotation.set(-Math.PI / 2, 0, rand(0, 6.3));
+  m.position.set(x, 0.008 + Math.random() * 0.004, z);
+  m.scale.setScalar(size);
+  m.receiveShadow = true;
+  scene.add(m);
+  stains.push(m);
+  if (stains.length > 220) scene.remove(stains.shift());
+  return m;
+}
+
+// spray from the wound, mostly away from the attacker
+function bleed(at, away, amount) {
+  if (!bloodOn) return;
+  for (let i = 0; i < amount; i++) {
+    const m = new THREE.Mesh(dropGeo, bloodMat);
+    m.position.copy(at);
+    const v = V(away * rand(0.1, 2.6), rand(-0.6, 3.8), rand(-1.6, 1.6));
+    drops.push({ m, v, size: rand(0.5, 1.7) });
+    scene.add(m);
+  }
+}
+
+function updateBlood(dt) {
+  for (let i = drops.length - 1; i >= 0; i--) {
+    const d = drops[i];
+    d.v.y -= 10 * dt;
+    d.m.position.addScaledVector(d.v, dt);
+    d.m.lookAt(d.m.position.clone().add(d.v));
+    d.m.scale.set(d.size, d.size, d.size * (1 + d.v.length() * 0.45));   // streaks
+    if (d.m.position.y <= 0.02) {
+      addStain(d.m.position.x, d.m.position.z, d.size * rand(0.03, 0.09));
+      scene.remove(d.m);
+      drops.splice(i, 1);
+    }
+  }
+}
+
+const splash = $("splash"), ink = splash.getContext("2d");
+let splashLife = 0;
+function screenSplash() {
+  if (!bloodOn) return;
+  const w = splash.width = innerWidth, h = splash.height = innerHeight;
+  const blob = (x, y, r) => {
+    ink.beginPath();
+    ink.arc(x, y, r, 0, Math.PI * 2);
+    ink.fill();
+  };
+  ink.fillStyle = "rgba(120, 0, 6, 0.85)";
+  for (let i = 0; i < 4; i++) {                        // keep to the edges of the view
+    const x = Math.random() < 0.5 ? rand(0, w * 0.22) : rand(w * 0.78, w);
+    const y = rand(80, h - 90), r = rand(10, 30);
+    blob(x, y, r);
+    for (let j = 0; j < 22; j++) {
+      const a = rand(0, 6.3), d = rand(1.1, 4) * r;
+      blob(x + Math.cos(a) * d, y + Math.sin(a) * d, rand(1, r * 0.25));
+    }
+    ink.fillRect(x - 2, y, rand(3, 6), rand(30, 110));  // drip
+  }
+  splashLife = 2;
+}
+
+function clearBlood() {
+  stains.forEach(m => scene.remove(m));
+  drops.forEach(d => scene.remove(d.m));
+  stains.length = drops.length = 0;
+  splashLife = 0;
+  fighters.forEach(f => f.bladeMat.color.set(0xdfe8ff));
+}
+
+// ============================ Elemental styles ============================
+// soft round dot used for flames, spray and glow
+const dotCanvas = document.createElement("canvas");
+dotCanvas.width = dotCanvas.height = 64;
+const dotCtx = dotCanvas.getContext("2d");
+const grad = dotCtx.createRadialGradient(32, 32, 0, 32, 32, 32);
+grad.addColorStop(0, "rgba(255,255,255,1)");
+grad.addColorStop(0.35, "rgba(255,255,255,0.7)");
+grad.addColorStop(1, "rgba(255,255,255,0)");
+dotCtx.fillStyle = grad;
+dotCtx.fillRect(0, 0, 64, 64);
+const dot = new THREE.CanvasTexture(dotCanvas);
+
+const PALETTE = {
+  sun:   [0xff3b00, 0xff7a00, 0xffb000, 0xffe27a],
+  water: [0x0048ff, 0x008cff, 0x28d2ff, 0xc8f6ff]
+};
+const pick = list => list[Math.floor(Math.random() * list.length)];
+
+// one particle: flames rise and shrink, water drops fall
+function mote(element, at, velocity, size, life, delay = 0) {
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: dot, color: pick(PALETTE[element]), transparent: true,
+    blending: THREE.AdditiveBlending, depthWrite: false }));
+  sprite.position.copy(at);
+  const v = velocity.clone(), gravity = element === "water" ? -7 : 2.2;
+  addFx(sprite, life, (k, o, dt) => {
+    v.y += gravity * dt;
+    o.position.addScaledVector(v, dt);
+    if (o.position.y < 0.03) o.position.y = 0.03;
+    o.scale.setScalar(size * (1 - k * 0.8));
+    o.material.opacity = (1 - k) * 0.85;
+  }, delay);
+}
+
+// the blade burns or flows, strongly while swinging
+function bladeAura(f, dt, swinging) {
+  if (dt <= 0) return;
+  f.emit = (f.emit || 0) + dt * (swinging ? 260 : 28);
+  f.root.updateMatrixWorld(true);
+  while (f.emit >= 1) {
+    f.emit--;
+    const at = f.sword.localToWorld(V(0, rand(0, 0.07), rand(0.15, 1.08)));
+    const v = V(rand(-0.3, 0.3), rand(-0.1, 0.5), rand(-0.3, 0.3));
+    mote(f.c.element, at, v, swinging ? rand(0.12, 0.3) : rand(0.05, 0.11), rand(0.25, 0.55));
+  }
+}
+
+// a glowing stream that grows along a path and then drains away
+function stream(element, points, radius, life, delay = 0) {
+  const curve = new THREE.CatmullRomCurve3(points);
+  const colors = PALETTE[element];
+  const group = new THREE.Group();
+  const layers = [[radius * 1.7, colors[0], 0.3], [radius, colors[1], 0.5], [radius * 0.3, colors[3], 0.8]].map(([r, color, alpha]) => {
+    const tube = fxMesh(new THREE.TubeGeometry(curve, 120, r, 8), color, 1.6, alpha);
+    tube.userData.alpha = alpha;
+    group.add(tube);
+    return tube;
+  });
+  let shed = 0;
+  addFx(group, life, (k, o, dt) => {
+    const head = Math.min(1, k * 1.8), tail = Math.max(0, k * 1.8 - 0.7);
+    for (const tube of layers) {
+      const total = tube.geometry.index.count;
+      const a = Math.floor(total * tail / 48) * 48, b = Math.floor(total * head / 48) * 48;
+      tube.geometry.setDrawRange(a, Math.max(0, b - a));
+      tube.material.opacity = tube.userData.alpha * (1 - k ** 3);
+    }
+    shed += dt * 90;
+    while (shed >= 1 && head < 1) {                    // spray or sparks at the front
+      shed--;
+      mote(element, curve.getPointAt(head), V().randomDirection().multiplyScalar(0.9), rand(0.1, 0.26), 0.45);
+    }
+  }, delay);
+}
+
+// wind-up: the element gathers around the fighter
+function gatherElement(f, duration) {
+  const { element } = f.c, x = f.root.position.x;
+  for (let strand = 0; strand < 2; strand++) {
+    const pts = [];
+    for (let i = 0; i <= 24; i++) {
+      const a = i / 24 * Math.PI * 4 + strand * Math.PI, r = 0.75 - i / 24 * 0.25;
+      pts.push(V(x + Math.cos(a) * r, 0.05 + i / 24 * 1.8, Math.sin(a) * r));
+    }
+    stream(element, pts, 0.035, duration + 0.25, strand * 0.06);
+  }
+  groundRing(x, PALETTE[element][1], 1.3, duration + 0.2);
+  if (element === "sun") {                             // a rising sun behind the swordsman
+    const sunburst = new THREE.Group();
+    sunburst.add(fxMesh(new THREE.RingGeometry(0.72, 0.78, 64), 0xffb000, 1.6));
+    for (let i = 0; i < 16; i++) {
+      const a = i / 16 * Math.PI * 2;
+      const ray = fxMesh(new THREE.PlaneGeometry(i % 2 ? 0.25 : 0.5, 0.035), 0xff7a00, 1.8);
+      ray.position.set(Math.cos(a) * 1.1, Math.sin(a) * 1.1, 0);
+      ray.rotation.z = a;
+      sunburst.add(ray);
+    }
+    sunburst.position.set(x, 1.35, -0.7);
+    addFx(sunburst, duration + 0.3, (k, o, dt) => {
+      o.rotation.z += dt * 1.5;
+      o.scale.setScalar(0.4 + k * 0.8);
+      o.children.forEach(c => c.material.opacity = Math.sin(k * Math.PI) * 0.8);
+    });
+  }
+}
+
+// the swing: great currents of fire or water rush at the opponent
+function castElement(f, delay) {
+  const { element } = f.c, dir = -f.side, x = f.root.position.x;
+  for (let strand = 0; strand < 3; strand++) {
+    const pts = [];
+    for (let i = 0; i <= 20; i++) {
+      const u = i / 20, a = u * Math.PI * (element === "sun" ? 1.6 : 3) + strand * 2.1;
+      const r = element === "sun" ? Math.sin(u * Math.PI) * 0.95 : 0.2 + u * 0.35;
+      pts.push(V(x + dir * u * 3, 1.25 + Math.sin(a) * r, Math.cos(a) * r * 0.7));
+    }
+    stream(element, pts, 0.13 - strand * 0.03, 0.75, delay + strand * 0.04);
+  }
+}
+
+// the blow: a splash or a solar flare
+function elementImpact(f, x, at, heavy) {
+  const { element } = f.c, count = heavy ? 130 : 70;
+  for (let i = 0; i < count; i++) {
+    const v = element === "water"
+      ? V(rand(-2.2, 2.2), rand(1, heavy ? 6 : 4), rand(-1.5, 1.5))      // crown of water
+      : V().randomDirection().multiplyScalar(rand(0.8, heavy ? 4.5 : 3)); // ball of flame
+    mote(element, at, v, rand(0.1, heavy ? 0.45 : 0.3), rand(0.4, 1));
+  }
+  const flare = new THREE.Sprite(new THREE.SpriteMaterial({ map: dot, color: PALETTE[element][2],
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+  flare.position.copy(at);
+  addFx(flare, 0.4, k => {
+    flare.scale.setScalar(0.5 + k * (heavy ? 3.5 : 2));
+    flare.material.opacity = (1 - k) * 0.8;
+  });
+  for (let i = 0; i < 3; i++) groundRing(x, PALETTE[element][i + 1], 1.4 + i * 0.7, 0.8, i * 0.12);
+  if (heavy) for (let strand = 0; strand < 3; strand++) {
+    const pts = [];
+    for (let i = 0; i <= 20; i++) {
+      const u = i / 20, a = u * Math.PI * 3 + strand * 2.1;
+      pts.push(V(x + Math.cos(a) * (0.3 + u * 0.7), u * 3.4, Math.sin(a) * (0.3 + u * 0.7)));
+    }
+    stream(element, pts, 0.07, 1);
+  }
+}
+
+// ============================ Duel logic ============================
+const moveButtons = document.querySelectorAll("[data-move]");
+let exchange = null, queued = null, wait = 1.2, auto = true, nextAttacker = 0;
+let freeze = 0, slow = 0, shake = 0, zoom = 0, calloutTime = 0, flash = 0;
+
+function play(f, keys, move = null) {
+  Object.assign(f, { keys, move, time: 0, history: [] });
+}
+function announce(text) {
+  $("callout").textContent = text;
+  $("callout").style.opacity = 1;
+  calloutTime = 1.1;
+}
+function updateHealth() {
+  fighters.forEach((f, i) => $("hp" + i).style.width = f.hp + "%");
+}
+function attack(index, move) {
+  const attacker = fighters[index], defender = fighters[1 - index];
+  play(attacker, move.keys, move);
+  announce(`${attacker.c.style} · ${move.name}`);
+  gatherElement(attacker, move.trail[0]);
+  charge(attacker, move.trail[0]);
+  exchange = { attacker, defender, move, done: false, reacted: false,
+               blocked: Math.random() < (move.heavy ? 0.2 : 0.5) };
+  nextAttacker = 1 - index;
+}
+function strike() {
+  const { defender, move, blocked } = exchange;
+  exchange.done = true;
+  const at = V(blocked ? defender.side * 0.45 : defender.root.position.x - defender.side * 0.15, 1.35, 0.15);
+  shock.position.copy(at);
+  if (blocked) for (let i = 0; i < 3; i++) lightning(at, at.clone().add(V().randomDirection()), 0xffe0a0, 0.18);
+  shockLife = 1;
+  if (blocked) {
+    burst(at, 0xffd28a, 70, 6);
+    clang();
+    freeze = 0.09;
+    shake = 0.12;
+    flash = 0.18;
+    return;
+  }
+  defender.hp = Math.max(0, defender.hp - move.damage);
+  updateHealth();
+  impactEffects(exchange.attacker, defender, move, at);
+  elementImpact(exchange.attacker, defender.root.position.x, at, move.heavy);
+  burst(at, exchange.attacker.c.glow, move.heavy ? 90 : 50, move.heavy ? 7 : 5);
+  noise(0.3, 260, 0.8, 1.2, 0.3);
+  bleed(at, defender.side, move.heavy ? 190 : 100);
+  if (move.heavy || defender.hp === 0) screenSplash();
+  if (bloodOn) exchange.attacker.bladeMat.color.lerp(new THREE.Color(0x8a0010), 0.45);
+  freeze = move.heavy ? 0.16 : 0.08;
+  shake = move.heavy ? 0.3 : 0.14;
+  zoom = move.heavy ? 1 : 0.4;
+  flash = move.heavy ? 0.45 : 0.2;
+  slow = move.heavy ? 0.5 : 0;
+  if (defender.hp === 0) {
+    defender.ko = 0.001;
+    slow = 1.4;
+    announce(exchange.attacker === fighters[0] ? "AKARI WINS" : "KUROGANE WINS");
+    calloutTime = 4;
+    play(defender, KNEEL);
+    bleed(at, defender.side, 160);
+  } else play(defender, move.launch ? LAUNCH : HURT);
+}
+
+function choose(i) {
+  if (fighters.some(f => f.ko)) return;
+  queued = MOVES[i];                                   // starts as soon as both are ready
+}
+moveButtons.forEach(b => b.addEventListener("click", () => choose(+b.dataset.move)));
+addEventListener("keydown", e => { if (MOVES[e.key - 1]) choose(e.key - 1); });
+$("auto").addEventListener("click", e => { auto = !auto; e.target.classList.toggle("on", auto); });
+$("bloodToggle").addEventListener("click", e => {
+  bloodOn = !bloodOn;
+  e.target.classList.toggle("on", bloodOn);
+  e.target.textContent = "Blood: " + (bloodOn ? "On" : "Off");
+  if (!bloodOn) clearBlood();
+});
+$("sound").addEventListener("click", e => {
+  soundOn = !soundOn;
+  audio ||= new AudioContext();
+  audio.resume();
+  e.target.textContent = "Sound: " + (soundOn ? "On" : "Off");
+});
+function resize() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+}
+addEventListener("resize", resize);
+resize();
+
+// ============================ Main loop ============================
+const clock = new THREE.Clock();
+let time = 0;
+
+renderer.setAnimationLoop(() => {
+  const real = Math.min(clock.getDelta(), 0.05);
+  let dt = real;
+  if (freeze > 0) { freeze -= real; dt = 0; }          // impact freeze
+  else if (slow > 0) { slow -= real; dt *= 0.3; }      // slow motion
+  time += dt;
+
+  if (!exchange && !fighters.some(f => f.ko)) {
+    wait -= dt;
+    if (queued) {
+      attack(0, queued);
+      queued = null;
+    } else if (auto && wait <= 0) {
+      attack(nextAttacker, MOVES[Math.floor(Math.random() * MOVES.length)]);
+    }
+  }
+
+  if (exchange) {
+    const { attacker, defender, move } = exchange;
+    const next = attacker.time + dt;
+    if (!exchange.swung && next >= move.trail[0]) {
+      exchange.swung = true;
+      noise(0.28, 700, 3, 0.5, 4);
+      castEffects(attacker, move);
+      castElement(attacker, Math.max(0, move.hit - move.trail[0] - 0.2));
+    }
+    if (exchange.blocked && !exchange.reacted && next >= move.hit - 0.18) {
+      exchange.reacted = true;
+      play(defender, BLOCK);
+    }
+    if (!exchange.done && next >= move.hit) strike();
+  }
+
+  for (const f of fighters) {
+    let p = GUARD;
+    if (f.keys) {
+      f.time += dt;
+      p = sample(f.keys, f.time);
+      if (f.time >= f.keys.at(-1)[0]) f.keys = null;
+    }
+    applyPose(f, p, time);
+    f.root.updateMatrixWorld(true);
+    updateScarf(f, time, dt);
+    updateTrail(f, dt);
+    bladeAura(f, dt, !!(f.move && f.keys === f.move.keys && f.time >= f.move.trail[0] && f.time <= f.move.trail[1]));
+    if (bloodOn && dt > 0 && f.hp < 60 && Math.random() < (60 - f.hp) / 250)
+      bleed(f.torso.localToWorld(V(0, 0.3, 0.14)), 0.1, 1);
+    if (f.ko > 0.6 && bloodOn) {
+      f.pool ||= addStain(f.root.position.x + f.side * 0.1, 0.15, 0.05);
+      f.pool.scale.setScalar(Math.min(0.75, f.pool.scale.x + dt * 0.3));
+    } else if (!f.ko) f.pool = null;
+    // afterimages while the blade is moving fast
+    f.ghostTimer = (f.ghostTimer || 0) - dt;
+    if (dt > 0 && f.ghostTimer <= 0 && f.move && f.keys === f.move.keys &&
+        f.time >= f.move.trail[0] && f.time <= f.move.trail[1]) {
+      afterimage(f);
+      f.ghostTimer = 0.045;
+    }
+    if (f.ko) {
+      f.ko += real;
+      if (f.ko > 5) {                                  // new round
+        fighters.forEach(g => Object.assign(g, { hp: 100, ko: 0, keys: null }));
+        updateHealth();
+        clearBlood();
+        exchange = null;
+        wait = 1.2;
+      }
+    }
+  }
+  if (exchange && !exchange.attacker.keys && (!exchange.defender.keys || exchange.defender.ko)) {
+    exchange = null;
+    wait = 0.55;
+  }
+
+  updateFx(dt);
+  updateBlood(dt);
+  splashLife = Math.max(0, splashLife - real);
+  splash.style.opacity = Math.min(1, splashLife);
+  if (shake < 0.1) $("lines").style.opacity = 0;
+  drift(petals, -0.45, time, dt);
+  drift(embers, 0.5, time, dt);
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const s = sparks[i];
+    s.life -= dt;
+    s.v.y -= 9 * dt;
+    s.m.position.addScaledVector(s.v, dt);
+    s.m.lookAt(s.m.position.clone().add(s.v));
+    s.m.scale.setScalar(Math.min(1, s.life * 3));
+    if (s.life <= 0) {
+      scene.remove(s.m);
+      s.m.material.dispose();
+      sparks.splice(i, 1);
+    }
+  }
+  shockLife = Math.max(0, shockLife - dt * 3.5);
+  shock.visible = shockLife > 0;
+  shock.scale.setScalar(0.1 + (1 - shockLife) * 1.2);
+  ringMat.opacity = shockLife * 0.7;
+
+  // cinematic camera: slow orbit, push in on heavy hits, shake
+  zoom = Math.max(0, zoom - real * 0.7);
+  shake = Math.max(0, shake - real * 0.9);
+  flash = Math.max(0, flash - real * 2);
+  $("flash").style.opacity = flash * 0.3;
+  if ((calloutTime -= real) <= 0) $("callout").style.opacity = 0;
+  const middle = (fighters[0].root.position.x + fighters[1].root.position.x) / 2;
+  const distance = 6.5 * Math.max(1, 1.35 / camera.aspect) * (1 - zoom * 0.18);
+  const angle = Math.sin(time * 0.17) * 0.3;
+  camera.position.set(middle + Math.sin(angle) * distance + rand(-shake, shake) * 0.4,
+                      1.35 + Math.sin(time * 0.23) * 0.2 + rand(-shake, shake) * 0.4,
+                      Math.cos(angle) * distance);
+  const lift = Math.max(fighters[0].body.position.y, fighters[1].body.position.y);
+  camera.lookAt(middle, 1.15 + lift * 0.3, 0);
+  composer.render();
+});
+</script>
+</body>
+</html>
