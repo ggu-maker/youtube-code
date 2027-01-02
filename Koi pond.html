@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Koi pond</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1f7a70; }
+  canvas { position: fixed; inset: 0; display: block; width: 100%; height: 100%; cursor: pointer; touch-action: manipulation; }
+  p { position: fixed; top: 14px; width: 100%; margin: 0; text-align: center;
+      color: #effff8; font: 16px Georgia, serif; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="water" aria-hidden="true"></canvas>
+<canvas id="pond" aria-label="Koi fish swimming in a pond"></canvas>
+<p>Tap the water to feed the fish</p>
+<script>
+const canvas = document.getElementById('pond');
+const ctx = canvas.getContext('2d');
+const rand = (a, b) => a + Math.random() * (b - a);
+let W, H, pads;
+const food = [], ripples = [];
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  W = innerWidth; H = innerHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  pads = Array.from({ length: 7 }, () =>
+    ({ x: rand(0, W), y: rand(0, H), r: rand(28, 60), a: rand(0, 6), flower: Math.random() < 0.4 }));
+}
+addEventListener('resize', resize);
+resize();
+
+const looks = [['#ff6a1f', '#fff'], ['#fff6ea', '#e8432e'], ['#ffc933', '#ff8a1f'], ['#222b33', '#ff6a1f']];
+const fish = Array.from({ length: 9 }, (_, i) => {
+  const x = rand(0, W), y = rand(0, H);
+  return {
+    x, y, angle: rand(0, 6), size: rand(9, 15), phase: rand(0, 6),
+    body: looks[i % 4][0], patch: looks[i % 4][1],
+    spine: Array.from({ length: 14 }, () => ({ x, y }))
+  };
+});
+
+canvas.addEventListener('pointerdown', e => {
+  for (let i = 0; i < 5; i++)
+    food.push({ x: e.clientX + rand(-25, 25), y: e.clientY + rand(-25, 25) });
+  ripples.push({ x: e.clientX, y: e.clientY, r: 4, a: 0.8 });
+});
+
+function circle(x, y, r, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(x, y, Math.max(r, 0), 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function swim(f, dt, t) {
+  // steer to the nearest food, otherwise wander
+  let target = null, best = Infinity;
+  for (const p of food) {
+    const d = Math.hypot(p.x - f.x, p.y - f.y);
+    if (d < best) { best = d; target = p; }
+  }
+  let want = f.angle + Math.sin(t * 0.7 + f.phase) * 0.6;
+  const m = 60;
+  if (target) want = Math.atan2(target.y - f.y, target.x - f.x);
+  else if (f.x < m || f.x > W - m || f.y < m || f.y > H - m)
+    want = Math.atan2(H / 2 - f.y, W / 2 - f.x);
+
+  const diff = Math.atan2(Math.sin(want - f.angle), Math.cos(want - f.angle));
+  f.angle += diff * Math.min(1, dt * (target ? 3.5 : 1.2));
+  const speed = target ? 130 : 55;
+  f.x += Math.cos(f.angle) * speed * dt;
+  f.y += Math.sin(f.angle) * speed * dt;
+  if (target && best < f.size + 6) food.splice(food.indexOf(target), 1);
+
+  // each body segment follows the one ahead
+  f.spine[0] = { x: f.x, y: f.y };
+  const gap = f.size * 0.42;
+  for (let i = 1; i < f.spine.length; i++) {
+    const a = f.spine[i - 1], b = f.spine[i];
+    const dir = Math.atan2(b.y - a.y, b.x - a.x);
+    f.spine[i] = { x: a.x + Math.cos(dir) * gap, y: a.y + Math.sin(dir) * gap };
+  }
+}
+
+function shape(pts) {
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i <= pts.length; i++) {
+    const a = pts[i % pts.length], b = pts[(i + 1) % pts.length];
+    ctx.quadraticCurveTo(a.x, a.y, (a.x + b.x) / 2, (a.y + b.y) / 2);
+  }
+}
+
+function fin(p, angle, len, wide) {
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(angle);
+  ctx.fillStyle = 'rgba(255, 232, 210, 0.4)';
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.quadraticCurveTo(len * 0.5, -wide, len, -wide * 0.7);
+  ctx.quadraticCurveTo(len * 0.75, 0, len, wide * 0.7);
+  ctx.quadraticCurveTo(len * 0.5, wide, 0, 0);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 245, 230, 0.35)';
+  ctx.lineWidth = 0.6;
+  for (let k = -2; k <= 2; k++) {
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(len * 0.85, k * wide * 0.28); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawFish(f, t) {
+  const n = f.spine.length, z = f.size;
+  const mid = f.spine.map((p, i) => {
+    const wig = Math.sin(t * 6 - i * 0.5 + f.phase) * i * i * 0.025;
+    return { x: p.x - Math.sin(f.angle) * wig, y: p.y + Math.cos(f.angle) * wig };
+  });
+  const dir = i => i ? Math.atan2(mid[i-1].y - mid[i].y, mid[i-1].x - mid[i].x) : f.angle;
+  const half = i => z * (i < 4 ? 0.6 + i * 0.12 : Math.max(0.16, 0.96 - (i - 4) * 0.09));
+  const at = (i, side) => ({
+    x: mid[i].x - Math.sin(dir(i)) * half(i) * side,
+    y: mid[i].y + Math.cos(dir(i)) * half(i) * side
+  });
+  const nose = { x: f.x + Math.cos(f.angle) * z * 0.8, y: f.y + Math.sin(f.angle) * z * 0.8 };
+  const outline = [nose, ...mid.map((_, i) => at(i, 1)), ...mid.map((_, i) => at(i, -1)).reverse()];
+
+  ctx.save();
+  ctx.translate(18, 26);
+  ctx.fillStyle = 'rgba(0, 12, 10, 0.3)';
+  shape(outline); ctx.fill();
+  ctx.restore();
+
+  const flap = Math.sin(t * 4 + f.phase) * 0.25;
+  for (const s of [-1, 1]) {
+    fin(at(3, s * 0.8), dir(3) + Math.PI - s * (1 + flap), z * 1.6, z * 0.55);
+    fin(at(8, s * 0.7), dir(8) + Math.PI - s * 0.7, z * 0.9, z * 0.3);
+  }
+  fin(mid[n-1], dir(n-1) + Math.PI + flap, z * 2.4, z * 1.1);
+
+  ctx.save();
+  shape(outline);
+  ctx.fillStyle = f.body; ctx.fill();
+  ctx.clip();
+  // irregular koi markings, different on every fish
+  ctx.fillStyle = f.patch;
+  for (const [k, i] of [2, 6, 10].entries()) {
+    const c = mid[i], seed = f.phase * 7 + k * 3;
+    const blob = Array.from({ length: 9 }, (_, j) => {
+      const r = z * (0.75 + 0.4 * Math.sin(seed + j * 2.7));
+      return { x: c.x + Math.cos(j * 0.698) * r + Math.sin(seed) * z * 0.4,
+               y: c.y + Math.sin(j * 0.698) * r + Math.cos(seed) * z * 0.4 };
+    });
+    shape(blob); ctx.fill();
+  }
+  // scales
+  ctx.strokeStyle = 'rgba(60, 30, 10, 0.18)';
+  ctx.lineWidth = 0.7;
+  for (let i = 3; i < 11; i++) for (const side of [-0.6, -0.2, 0.2, 0.6]) {
+    const p = at(i, side), a = dir(i) + Math.PI;
+    ctx.beginPath(); ctx.arc(p.x, p.y, z * 0.22, a - 1.2, a + 1.2); ctx.stroke();
+  }
+  // rounded shading: dark flanks, glossy back
+  ctx.strokeStyle = 'rgba(20, 25, 15, 0.13)';
+  for (const w of [0.9, 0.6, 0.3]) { ctx.lineWidth = z * w; shape(outline); ctx.stroke(); }
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+  ctx.lineWidth = z * 0.25;
+  ctx.beginPath();
+  for (let i = 1; i < 10; i++) ctx.lineTo(mid[i].x, mid[i].y);
+  ctx.stroke();
+  ctx.restore();
+
+  for (const s of [-1, 1]) {
+    const a = f.angle + s * 0.95;
+    circle(f.x + Math.cos(a) * z * 0.55, f.y + Math.sin(a) * z * 0.55, z * 0.13, '#0b0b0b');
+    circle(f.x + Math.cos(a) * z * 0.58 - 0.6, f.y + Math.sin(a) * z * 0.58 - 0.6, 0.8, '#fff');
+    ctx.strokeStyle = 'rgba(245, 210, 180, 0.8)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(nose.x, nose.y);
+    ctx.quadraticCurveTo(nose.x + Math.cos(a) * z * 0.6, nose.y + Math.sin(a) * z * 0.6,
+      nose.x + Math.cos(f.angle + s * 1.9) * z * 0.7, nose.y + Math.sin(f.angle + s * 1.9) * z * 0.7);
+    ctx.stroke();
+  }
+}
+
+const wc = document.getElementById('water');
+const gl = wc.getContext('webgl');
+let uni;
+if (gl) {
+  const vs = 'attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }';
+  const fs = `
+  precision mediump float;
+  uniform vec2 res; uniform float time; uniform vec4 rip[8];
+  vec2 hash(vec2 p){
+    return fract(sin(vec2(dot(p, vec2(127.1,311.7)), dot(p, vec2(269.5,183.3)))) * 43758.5453);
+  }
+  // bright web of light, like sun through moving water
+  float caustic(vec2 p, float t){
+    vec2 i = floor(p), f = fract(p);
+    float a = 8.0, b = 8.0;
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+      vec2 g = vec2(float(x), float(y));
+      vec2 o = 0.5 + 0.4 * sin(t + 6.283 * hash(i + g));
+      float d = length(g + o - f);
+      if (d < a) { b = a; a = d; } else if (d < b) { b = d; }
+    }
+    return 1.0 - smoothstep(0.0, 0.18, b - a);
+  }
+  void main(){
+    vec2 px = vec2(gl_FragCoord.x, res.y - gl_FragCoord.y);
+    vec2 bend = vec2(sin(px.y*0.025 + time*1.3), cos(px.x*0.022 + time)) * 5.0;
+    float shine = 0.0;
+    for (int i = 0; i < 8; i++) {
+      vec2 d = px - rip[i].xy;
+      float len = length(d) + 0.001;
+      float band = exp(-pow((len - rip[i].z) / 14.0, 2.0)) * rip[i].w;
+      bend += d / len * band * 22.0;
+      shine += band;
+    }
+    vec2 q = px + bend;
+    vec2 g = q / 34.0;
+    vec2 id = floor(g);
+    float best = 8.0; vec2 away = vec2(0.0), key = vec2(0.0);
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+      vec2 c = id + vec2(float(x), float(y));
+      vec2 d = g - c - 0.15 - 0.7 * hash(c);
+      if (length(d) < best) { best = length(d); away = d; key = hash(c + 3.0); }
+    }
+    vec3 stone = mix(vec3(0.20,0.18,0.13), vec3(0.46,0.40,0.29), key.x);
+    float light = clamp(0.85 - dot(away, vec2(0.8, 0.9)) - best * best * 0.7, 0.2, 1.4);
+    vec3 col = stone * light * (0.9 + 0.2 * hash(floor(q / 3.0)).x);
+    float deep = smoothstep(0.05, 0.75, length(q / res - vec2(0.45, 0.45)));
+    col = mix(col, vec3(0.02,0.13,0.12), 0.25 + 0.6 * deep);
+    col += vec3(0.75,0.85,0.60) * caustic(q / 85.0, time * 0.8) * caustic(q / 61.0 + 5.0, time) * 0.3;
+    col += vec3(0.5,0.65,0.6) * caustic(q / 110.0 + 2.0, time * 0.6) * 0.07;
+    col += vec3(0.25,0.35,0.40) * pow(0.5 + 0.5 * sin(q.x * 0.006 + q.y * 0.011 + time * 0.3), 6.0) * 0.3;
+    col += shine * 0.35;
+    gl_FragColor = vec4(col, 1.0);
+  }`;
+  const prog = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    gl.attachShader(prog, sh);
+  }
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'p');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  uni = n => gl.getUniformLocation(prog, n);
+}
+
+function drawWater(t) {
+  if (wc.width !== W || wc.height !== H) { wc.width = W; wc.height = H; gl.viewport(0, 0, W, H); }
+  const data = new Float32Array(32);
+  ripples.slice(-8).forEach((r, i) => data.set([r.x, r.y, r.r, r.a], i * 4));
+  gl.uniform2f(uni('res'), W, H);
+  gl.uniform1f(uni('time'), t % 1000);
+  gl.uniform4fv(uni('rip[0]'), data);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// anime-style four-point glints on the surface
+function sparkles(t) {
+  ctx.fillStyle = '#fff';
+  for (let i = 0; i < 28; i++) {
+    const glow = Math.pow(Math.max(0, Math.sin(t * 1.5 + i * 2.4)), 6);
+    const x = (i * 0.618 % 1) * W, y = (i * 0.382 * 1.7 % 1) * H, r = 9 * glow;
+    ctx.beginPath();
+    ctx.moveTo(x, y - r);
+    for (const [ex, ey] of [[r, 0], [0, r], [-r, 0], [0, -r]])
+      ctx.quadraticCurveTo(x, y, x + ex, y + ey);
+    ctx.fill();
+  }
+}
+
+let last = 0;
+function frame(now) {
+  const t = now / 1000;
+  const dt = Math.min(t - last, 0.05);
+  last = t;
+
+  ctx.clearRect(0, 0, W, H);
+  if (gl) drawWater(t);
+
+  for (const f of fish) { swim(f, dt, t); drawFish(f, t); }
+  for (const p of food) circle(p.x, p.y, 3, '#d9a05b');
+
+  if (Math.random() < dt * 1.5) ripples.push({ x: rand(0, W), y: rand(0, H), r: 2, a: 0.4 });
+  for (let i = ripples.length - 1; i >= 0; i--) {
+    const r = ripples[i];
+    r.r += 45 * dt; r.a -= 0.35 * dt;
+    if (r.a <= 0) { ripples.splice(i, 1); continue; }
+    ctx.strokeStyle = `rgba(220, 255, 245, ${r.a})`;
+    ctx.beginPath();
+    ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // lily pads float on top
+  for (const p of pads) {
+    const y = p.y + Math.sin(t + p.a) * 2;
+    const slice = (x, y) => { ctx.beginPath(); ctx.moveTo(x, y);
+      ctx.arc(x, y, p.r, p.a + 0.25, p.a + Math.PI * 2 - 0.25); ctx.closePath(); };
+    ctx.fillStyle = 'rgba(0, 12, 10, 0.35)';
+    slice(p.x + 12, y + 18); ctx.fill();
+    const leaf = ctx.createRadialGradient(p.x - p.r * 0.3, y - p.r * 0.3, 0, p.x, y, p.r);
+    leaf.addColorStop(0, '#6f9a3c'); leaf.addColorStop(0.75, '#3f6b2a'); leaf.addColorStop(1, '#5c6a28');
+    ctx.fillStyle = leaf;
+    slice(p.x, y); ctx.fill();
+    ctx.strokeStyle = 'rgba(190, 215, 130, 0.35)';
+    ctx.lineWidth = 1;
+    for (let k = 1; k < 12; k++) {
+      const a = p.a + k * Math.PI / 6;
+      ctx.beginPath(); ctx.moveTo(p.x, y);
+      ctx.quadraticCurveTo(p.x + Math.cos(a + 0.15) * p.r * 0.5, y + Math.sin(a + 0.15) * p.r * 0.5,
+        p.x + Math.cos(a) * p.r * 0.92, y + Math.sin(a) * p.r * 0.92);
+      ctx.stroke();
+    }
+    if (p.flower) for (const [count, len, color] of [[11, 26, '#e98aae'], [9, 19, '#f7bfd2'], [7, 12, '#fff0f4']]) {
+      for (let k = 0; k < count; k++) {
+        const a = k * Math.PI * 2 / count + len;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.ellipse(p.x + Math.cos(a) * len / 2, y + Math.sin(a) * len / 2, len / 2, len / 5, a, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (len === 12) circle(p.x, y, 4.5, '#f2b823');
+    }
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>Ko
